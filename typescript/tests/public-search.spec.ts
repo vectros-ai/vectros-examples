@@ -14,7 +14,10 @@
  *      record when its value is inside the range, at either bound, and drops it outside;
  *      a set filter (`filter.seats.in`) keeps it when its value is in the set and drops it otherwise, negative values included (a
  *      negative value in a set once matched every record in text mode);
- *   5. the same search with a forged key (the key with one character of its signature changed) is refused `403 PUBLIC_KEY_INVALID`.
+ *   5. the match options run on the keyword index: `textMode=and` needs every word; `textMode=phrase` needs the words in order,
+ *      `slop` positions apart at most; a common English word such as `and` is left out of an `and` match unless `stopwords=none`;
+ *      `minSimilarity` and `minTextRelevance` (semantic and hybrid only) are refused on this text-only type;
+ *   6. the same search with a forged key (the key with one character of its signature changed) is refused `403 PUBLIC_KEY_INVALID`.
  *
  * The type offers `text` search only, so the filters here run on the keyword index; the vector index is not exercised by this spec.
  *
@@ -22,7 +25,7 @@
  * revokes EVERY older key of its app context, so a key the spec issued is revoked only when no older key of the context is still active
  * (checked again at cleanup); otherwise it is left active, and the next run reuses it.
  *
- * PRECONDITIONS, on the account of `VECTROS_RUN_SMOKE_API_KEY` (when set, otherwise `VECTROS_API_KEY`): public access is turned on
+ * PRECONDITIONS, on the account of the key `publicAccessApiKey()` picks (`VECTROS_PUBLIC_SMOKE_API_KEY`, else `VECTROS_RUN_SMOKE_API_KEY`, else `VECTROS_API_KEY`): public access is turned on
  * and a public budget is chosen (both the account owner's), and the account owner allows public `text` search. Each missing precondition
  * FAILS the spec, naming it, rather than skipping: a skipped run is not evidence.
  *
@@ -31,7 +34,7 @@
  * The routes are called over HTTP directly, so the spec does not depend on an SDK release that has them.
  */
 import { rateLimitAwareFetch } from '../src/rateLimitFetch';
-import { uniqueTag, tryCleanup, sleep } from '../src/helpers';
+import { uniqueTag, tryCleanup, sleep, publicAccessApiKey } from '../src/helpers';
 
 type Json = Record<string, any>;
 interface Reply { status: number; body: Json }
@@ -48,8 +51,7 @@ function parse(text: string): Json {
 
 /** An owner call, with the key of the account that has public access on. */
 async function call(method: string, path: string, body?: Json): Promise<Reply> {
-    const key = process.env.VECTROS_RUN_SMOKE_API_KEY || process.env.VECTROS_API_KEY;
-    if (!key) throw new Error('VECTROS_API_KEY (or VECTROS_RUN_SMOKE_API_KEY) required');
+    const key = publicAccessApiKey();
     const resp = await rateLimitAwareFetch(`${baseUrl()}${path}`, {
         method,
         headers: { Authorization: `Bearer ${key}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
@@ -59,9 +61,11 @@ async function call(method: string, path: string, body?: Json): Promise<Reply> {
 }
 
 /** An anonymous search: the publishable key in `k`, no other credential. */
-async function search(appKey: string, typeName: string, q: string, filters: Record<string, string> = {}): Promise<Reply> {
+async function search(appKey: string, typeName: string, q: string, filters: Record<string, string> = {},
+                      options: Record<string, string> = {}): Promise<Reply> {
     const query = new URLSearchParams({ k: appKey, type: typeName, q, mode: 'text', limit: '10' });
     for (const [name, value] of Object.entries(filters)) query.set(`filter.${name}`, value);
+    for (const [name, value] of Object.entries(options)) query.set(name, value);
     const resp = await rateLimitAwareFetch(`${baseUrl()}/v1/public/search?${query.toString()}`, { headers: { Accept: 'application/json' } });
     return { status: resp.status, body: parse(await resp.text()) };
 }
@@ -231,12 +235,60 @@ describe('public search: an anonymous search with a publishable key', () => {
             expectStatus(r, 200);
             expect(holds(r)).toBe(false);
         }
+        // The publish-time window, over the served publishedAt (this type was created with search on, so it is ready at once).
+        // A one-millisecond window at the hit's own publishedAt keeps it; one a millisecond later drops it; a reversed window is a 400.
+        expect(typeof hit!.publishedAt).toBe('string');
+        const publishedAt = new Date(hit!.publishedAt as string);
+        const at = publishedAt.toISOString();
+        const after = new Date(publishedAt.getTime() + 1).toISOString();
+        const keep = await search(appKey, typeName, word, {}, { publishedAfter: at, publishedBefore: at });
+        expectStatus(keep, 200);
+        expect(holds(keep)).toBe(true);
+        const drop = await search(appKey, typeName, word, {}, { publishedAfter: after });
+        expectStatus(drop, 200);
+        expect(holds(drop)).toBe(false);
+        expectStatus(await search(appKey, typeName, word, {}, { publishedAfter: after, publishedBefore: at }), 400);
         const malformed = await search(appKey, typeName, word, { 'seats.from': '040' });
         expectStatus(malformed, 400);
         expect(malformed.body.errorCode).toBe('PUBLIC_SEARCH_FILTER_NOT_ALLOWED');
         const unordered = await search(appKey, typeName, word, { 'seats.in': '40,12' });
         expectStatus(unordered, 400);
         expect(unordered.body.errorCode).toBe('PUBLIC_SEARCH_FILTER_NOT_ALLOWED');
+
+        // match options, on the keyword index (the title is "Beach cleanup at the <word>"; it holds no "and")
+        const absent = `absent${uniqueTag().replace(/[^a-z0-9]/gi, '').toLowerCase()}`;
+        const matchCases: [string, Record<string, string>, boolean, string][] = [
+            [`${word} ${absent}`, {}, true, 'or (the default): any word'],
+            [`${word} ${absent}`, { textMode: 'and' }, false, 'and: every word'],
+            [`${word} cleanup`, { textMode: 'and' }, true, 'and: every word present'],
+            [`${word} and cleanup`, { textMode: 'and' }, true, 'and: the stopword "and" is left out by default'],
+            [`${word} and cleanup`, { textMode: 'and', stopwords: 'none' }, false, 'and with stopwords=none: "and" must be present'],
+            [`cleanup at the ${word}`, { textMode: 'phrase' }, true, 'phrase: the words in order, stopwords kept'],
+            [`${word} cleanup`, { textMode: 'phrase' }, false, 'phrase: out of order'],
+            ['beach at', { textMode: 'phrase', slop: '1' }, true, 'phrase with slop 1: one word between'],
+            ['beach at', { textMode: 'phrase' }, false, 'phrase with no slop: adjacent only'],
+        ];
+        for (const [q, options, expected, why] of matchCases) {
+            const r = await search(appKey, typeName, q, {}, options);
+            expectStatus(r, 200);
+            // the type holds this one record, so each case reads only whether it is on the page
+            if (holds(r) !== expected) throw new Error(`${why}: q=${q} ${JSON.stringify(options)} expected the record ${expected ? 'found' : 'not found'}`);
+        }
+        const badMode = await search(appKey, typeName, word, {}, { textMode: 'complex' });
+        expectStatus(badMode, 400);
+        expect(badMode.body.errorCode).toBe('PUBLIC_REQUEST_INVALID');
+        // the relevance thresholds apply to semantic and hybrid search only; this type offers text, so a named text search refuses them
+        // the message is checked too: a server that does not know the parameter answers the same code, with "Unknown query parameter"
+        const thresholdCases: [Record<string, string>, string][] = [
+            [{ minSimilarity: '0.5' }, 'minSimilarity applies to semantic and hybrid search'],
+            [{ minTextRelevance: '0.5' }, 'minTextRelevance applies to hybrid search'],
+        ];
+        for (const [threshold, message] of thresholdCases) {
+            const r = await search(appKey, typeName, word, {}, threshold);
+            expectStatus(r, 400);
+            expect(r.body.errorCode).toBe('PUBLIC_REQUEST_INVALID');
+            expect(String(r.body.message)).toContain(message);
+        }
 
         const refused = await search(forged(appKey), typeName, word);
         expectStatus(refused, 403);

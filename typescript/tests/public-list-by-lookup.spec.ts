@@ -19,7 +19,7 @@
  * revokes EVERY older key of its app context, so a key the spec issued is revoked only when no older key of the context is still active
  * (checked again at cleanup); otherwise it is left active, and the next run reuses it.
  *
- * PRECONDITIONS, on the account of `VECTROS_RUN_SMOKE_API_KEY` (when set, otherwise `VECTROS_API_KEY`): public access is turned on and a
+ * PRECONDITIONS, on the account of the key `publicAccessApiKey()` picks (`VECTROS_PUBLIC_SMOKE_API_KEY`, else `VECTROS_RUN_SMOKE_API_KEY`, else `VECTROS_API_KEY`): public access is turned on and a
  * public budget is chosen (both the account owner's). Each missing precondition FAILS the spec, naming it, rather than skipping: a skipped
  * run is not evidence.
  *
@@ -28,7 +28,7 @@
  * The routes are called over HTTP directly, so the spec does not depend on an SDK release that has them.
  */
 import { rateLimitAwareFetch } from '../src/rateLimitFetch';
-import { uniqueTag, tryCleanup, sleep } from '../src/helpers';
+import { uniqueTag, tryCleanup, sleep, publicAccessApiKey } from '../src/helpers';
 
 type Json = Record<string, any>;
 interface Reply { status: number; body: Json }
@@ -45,8 +45,7 @@ function parse(text: string): Json {
 
 /** An owner call, with the key of the account that has public access on. */
 async function call(method: string, path: string, body?: Json): Promise<Reply> {
-    const key = process.env.VECTROS_RUN_SMOKE_API_KEY || process.env.VECTROS_API_KEY;
-    if (!key) throw new Error('VECTROS_API_KEY (or VECTROS_RUN_SMOKE_API_KEY) required');
+    const key = publicAccessApiKey();
     const resp = await rateLimitAwareFetch(`${baseUrl()}${path}`, {
         method,
         headers: { Authorization: `Bearer ${key}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },

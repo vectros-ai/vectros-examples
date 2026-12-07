@@ -8,6 +8,7 @@ import { api, parseToolResult as parse, SMOKE_TYPE, SMOKE_RANGE_FIELD } from './
  *   • list_schemas `recordType` filter resolves the one schema by its type name.
  *   • record_query lookup `order` (asc/desc) controls result direction.
  *   • hybrid_search keyword-precision (`textMode`) + `requireComplete` are accepted.
+ *   • hybrid_search `stopwords` takes `en` and `none`, and any other value is refused before the API is called.
  *
  * The ordering check isolates its own two records with a UNIQUE rank prefix, so it is
  * deterministic regardless of other records of the smoke type in the tenant.
@@ -90,6 +91,35 @@ test('hybrid_search accepts textMode + requireComplete', async (t) => {
     assert.ok(!result.isError, `hybrid_search with precision knobs must not error: ${JSON.stringify(result)}`);
     const body = parse(result);
     assert.ok(Array.isArray(body.results), 'returns a results array');
+  } finally {
+    await close();
+  }
+});
+
+test('hybrid_search takes stopwords en and none, and refuses any other value', async (t) => {
+  if (!process.env.VECTROS_API_KEY) {
+    t.skip('VECTROS_API_KEY not set');
+    return;
+  }
+  const { client, close } = await spawnServer();
+  try {
+    for (const stopwords of ['en', 'none']) {
+      const result = await client.callTool({
+        name: 'hybrid_search',
+        arguments: { query: 'the vectros platform', textMode: 'AND', stopwords, limit: 5 },
+      });
+      assert.ok(!result.isError, `stopwords ${stopwords} must be accepted: ${JSON.stringify(result)}`);
+      assert.ok(Array.isArray(parse(result).results), 'returns a results array');
+    }
+    // the tool's input schema refuses it before the API is called: the MCP server answers a schema failure with an error result
+    // (input validation), never a throw. The API's own refusal of the same value says 'stopwords' must be "en" or "none"; seeing
+    // that text would mean the schema let the value through.
+    const bad = await client.callTool({ name: 'hybrid_search', arguments: { query: 'the vectros platform', stopwords: 'EN' } });
+    assert.equal(bad.isError, true, `stopwords EN must be refused: ${JSON.stringify(bad)}`);
+    const refusal = JSON.stringify(bad.content);
+    assert.match(refusal, /stopwords/i, `the refusal names the argument: ${refusal}`);
+    assert.doesNotMatch(refusal, /must be \\?"en\\?" or \\?"none\\?"/, `refused by the API, not by the tool's schema: ${refusal}`);
+    assert.match(refusal, /invalid|validation|-32602/i, `an input-validation refusal: ${refusal}`);
   } finally {
     await close();
   }

@@ -5,6 +5,65 @@ adheres to [Semantic Versioning](https://semver.org). The version below is the
 release version of this examples collection; each language example pins a
 published Vectros SDK independently.
 
+## 0.22.0 — 2026-12-06
+
+### Added
+
+- **`search-stemming`:** a keyword search also matches other forms of a word: an `AND` search for `invoice` finds a record that says
+  `invoicing`, the same search with `stemming: false` does not (the exact word still does), and a `PHRASE` search matches the stemmed
+  words in order.
+- **`concurrent-writes`:** many writes of one account at the same moment are queued, not refused. Twenty concurrent synchronous
+  script executions each commit (one refused for a rate or concurrency limit is retried after a short wait) and are all counted in
+  `GET /v1/usage` within a minute. A burst of run starts beside chat calls on one prepaid balance starts as many runs as the
+  account's concurrent-run cap and never more at once: the rest are refused only for the cap, none is refused `429 BALANCE_BUSY` or
+  `503 BALANCE_UNAVAILABLE`, each run ends with exactly one terminal event, and every slot is returned. Both parts are billed. The
+  run part starts real agent runs, needs `VECTROS_SMOKE_RUNS=1`, and measures a cap of 1 to 5 (above that, as on some plans, it
+  warns and checks nothing).
+- **`search-created-before-edit`:** `createdBefore` filters on when content was created, not when it was last indexed: a record created
+  before the bound and edited more than a minute after it is still returned by a keyword search with that `createdBefore`.
+- **`upload-price`:** each upload is charged when its file arrives: a text file (its text is read) the size price, 0.1 credit up to
+  1,000,000 bytes and 0.02 for each further million bytes or part of one, counted in `documents.ingest.fileProcessed`; a PNG image the
+  flat 0.1 credit, counted in `documents.ingest.fileStored`. Over 51,000,000 bytes, an upload that declares a document format, or no
+  type and a file name whose extension does not give one, is refused `400` before any bytes are sent, and one that declares a type
+  whose text is never read is accepted. It checks
+  exact counter changes, so it runs alone.
+- **`data-export`:** a context export of a throwaway context completes, and its artifact matches what the context holds: the manifest
+  names the export and the context, says `complete: true` and counts exactly the records written; the first volume has the size the API
+  and the manifest give, and every manifest entry in it has the SHA-256 the manifest gives; the records are the ones written, with the
+  sensitive field written as `[redacted]`. A request for version history (`includeAuditHistory: true`) is refused `400`. This spec needs
+  API 0.52.0 and a root API key; it is slow (an export takes minutes), so `SMOKE_SKIP_SLOW=true` skips the export part.
+
+### Changed
+
+- **The TypeScript examples register the `org` and `client` namespaces before the first spec runs**, when the account does
+  not have them yet (tenant-wide, entity-backed): from API 0.52.0 a write that adds an `org` or `client` scope value is
+  refused unless the namespace is registered, and signup does not register them. This needs a root API key. The step never stops a run: when it
+  cannot register a namespace (another key, a rank already taken, no API reachable) it prints a warning, and the examples that
+  write that namespace's values then fail with the API's `400`; register both yourself first (`POST /v1/namespaces`).
+  `ensure-namespaces.unit` checks the step offline.
+- **`search`:** a document hit's `sourceType` is `Document` (API 0.52.0 renamed it from `PartnerDocument`).
+- **`erasure-requests`:** `auditDisposition: "purge"` is accepted for every subject type, so the spec asserts that a `purge` for an
+  unknown user and for an unknown subject of another type is refused with `400` naming the subject, and creates no job. It also
+  asserts that a `purge` for an org and for an entity of a namespace it registers is accepted and completes.
+- **`records`:** the tombstone check asserts that the response holds only its six documented fields, rather than listing fields
+  that must be absent.
+  The typed array field specs also assert, in semantic search, a range over a `number` element and over a `date`
+  element, and an element plus a range on a number list stored under a field name first used for text.
+  Also asserts that a nested payload key named `class` is stored and returned like any other key. This check needs API 0.52.0.
+- **`resolved-scope`:** `scopeFilters` may name one namespace more than once (any of its values), so the spec no longer expects a
+  `400` for that; it asserts that a second repeated namespace and an entry named twice are refused.
+- **The examples target SDK 0.52.0** (`^0.52.0`, `vectros>=0.52.0,<0.53.0`, Java `0.52.0`). The new and changed checks need API 0.52.0.
+- **`mcp-server` query parity:** also asserts that `hybrid_search` takes `stopwords` `en` and `none`, and that any other value is
+  refused before the API is called (needs `@vectros-ai/mcp-server` 0.23.0).
+- **The examples that need public access turned on** (the `public-*` examples the README marks so, and the public view part of
+  `instant-field`): act with `VECTROS_PUBLIC_SMOKE_API_KEY` when it is set, so they can run against an account that has public access turned on while the other examples keep their own key;
+  without it they use `VECTROS_RUN_SMOKE_API_KEY`, then `VECTROS_API_KEY`, as before.
+- **`public-search`:** also asserts the public search match options on the keyword index: `textMode=and` needs every word,
+  `textMode=phrase` needs the words in order (with `slop`, that many positions apart at most), a common English word such as `and`
+  is left out of an `and` match unless `stopwords=none`, and `textMode=complex` is refused `400`; on its text-only type it also asserts
+  that `minSimilarity` and `minTextRelevance` are refused `400`. It also asserts the publish-time window: a one-millisecond window at a
+  hit's own `publishedAt` returns it, one a millisecond later does not, and a reversed window is refused `400`.
+
 ## 0.21.0 — 2026-11-25
 
 ### Added

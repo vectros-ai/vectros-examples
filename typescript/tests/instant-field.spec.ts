@@ -30,7 +30,7 @@
 import { client } from '../src/client';
 import { rateLimitAwareFetch } from '../src/rateLimitFetch';
 import {
-    uniqueTag, pollUntilIndexed, pollUntilSearchable, tryCleanup, drainCursor, collectStream, withRateLimitRetry,
+    uniqueTag, pollUntilIndexed, pollUntilSearchable, tryCleanup, drainCursor, collectStream, withRateLimitRetry, publicAccessApiKey,
 } from '../src/helpers';
 
 // `instant` is newer than some published SDK versions' fieldType union; the
@@ -434,9 +434,9 @@ describe('instant field type: public view', () => {
     // Called over HTTP so the spec does not depend on an SDK release that has the public-view route.
     // PRECONDITION: public access is turned on for the key's account (as for public-view-projection.spec.ts).
     async function call(method: string, path: string, body?: Record<string, unknown>): Promise<{ status: number; body: any }> {
-        const key = process.env.VECTROS_RUN_SMOKE_API_KEY || process.env.VECTROS_API_KEY;
+        const key = publicAccessApiKey();
         const base = (process.env.VECTROS_API_BASE_URL ?? '').replace(/\/+$/, '');
-        if (!key || !base) throw new Error('VECTROS_API_KEY and VECTROS_API_BASE_URL required');
+        if (!base) throw new Error('VECTROS_API_BASE_URL required');
         const resp = await rateLimitAwareFetch(`${base}${path}`, {
             method,
             headers: { Authorization: `Bearer ${key}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },

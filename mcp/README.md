@@ -28,9 +28,9 @@ modes, and the all-items-failed shape the endpoint answers `200` for); `record_q
 (`agent_list`, `agent_run` with a budget, `run_get`; `agent_run` makes a real, billed run, so it is skipped unless you set `VECTROS_SMOKE_RUNS=1`) against an agent the example stores
 and removes itself.
 
-The examples need `@vectros-ai/mcp-server` 0.19.0 or later: that is the first version with the agent tools, and the
-handshake example expects the full list of 26 tools. `run.sh` runs the latest published version; set
-`VECTROS_MCP_SMOKE_PACKAGE` (for example `@vectros-ai/mcp-server@0.19.0`) to run another.
+The examples need `@vectros-ai/mcp-server` 0.23.0 or later: the query-parity example sends `hybrid_search` the
+`stopwords` argument that version added, and the handshake example expects the full list of 26 tools. `run.sh` runs the
+latest published version; set `VECTROS_MCP_SMOKE_PACKAGE` (for example `@vectros-ai/mcp-server@0.23.0`) to run another.
 
 ## Using the server with your own MCP client
 

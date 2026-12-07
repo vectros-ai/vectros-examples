@@ -14,7 +14,7 @@
  *      only it (the draft and the other city's record hold it too);
  *   6. no `q`, no `near.*` and no filter is still refused `400`, as is `mode=hybrid` with filters and no `q`.
  *
- * PRECONDITIONS, on the account of `VECTROS_RUN_SMOKE_API_KEY` (when set, otherwise `VECTROS_API_KEY`): public access is turned on,
+ * PRECONDITIONS, on the account of the key `publicAccessApiKey()` picks (`VECTROS_PUBLIC_SMOKE_API_KEY`, else `VECTROS_RUN_SMOKE_API_KEY`, else `VECTROS_API_KEY`): public access is turned on,
  * a public budget is chosen, and the account owner allows public `text` search. Each missing precondition FAILS the spec, naming it.
  *
  * Each search is billed as one public text search. A flagged page with no results is not billed. A search with filters and no `q` weighs 12
@@ -24,7 +24,7 @@
  * left active (revoking one also revokes every older key of its app context), and the next run reuses it.
  */
 import { rateLimitAwareFetch } from '../src/rateLimitFetch';
-import { uniqueTag, tryCleanup, sleep } from '../src/helpers';
+import { uniqueTag, tryCleanup, sleep, publicAccessApiKey } from '../src/helpers';
 
 type Json = Record<string, any>;
 interface Reply { status: number; body: Json; retryAfter?: string | null }
@@ -40,8 +40,7 @@ function parse(text: string): Json {
 }
 
 async function call(method: string, path: string, body?: Json): Promise<Reply> {
-    const key = process.env.VECTROS_RUN_SMOKE_API_KEY || process.env.VECTROS_API_KEY;
-    if (!key) throw new Error('VECTROS_API_KEY (or VECTROS_RUN_SMOKE_API_KEY) required');
+    const key = publicAccessApiKey();
     const resp = await rateLimitAwareFetch(`${baseUrl()}${path}`, {
         method,
         headers: { Authorization: `Bearer ${key}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },

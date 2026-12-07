@@ -83,6 +83,8 @@ describe('records', () => {
             department: 'cardiology',
             conditions: ['hypertension', 'chest-pain'],
             email: `${uniqueTag()}@test.com`,
+            // A key named `class` is ordinary data at any depth.
+            seat: { class: 'economy' },
         };
 
         const record = await client.records.createRecord({ body: {
@@ -97,6 +99,7 @@ describe('records', () => {
         await pollUntilIndexed(record.id!, 'record');
         const loaded = await client.records.getRecord({ id: record.id! });
         expect(loaded.indexStatus).toBe('INDEXED');
+        expect(loaded.payload?.seat).toEqual({ class: 'economy' });
         expect(loaded.userId).toBe(userId);
         expect(loaded.scopes ?? []).toContain(`org:${orgEntityId}`);
     });
@@ -500,13 +503,11 @@ describe('records', () => {
         expect(tombObj.deletionReason).toBeTruthy();
         expect(tombObj.deletedAt).toBeTruthy();
 
-        // (b) none of the fields this narrowing removed are present.
-        const removedFields = [
-            'ownerKey', 'eraseOwnerKey', 'eraseClientKey', 'eraseContextId',
-            'auditDisposition', 'retainUntil', 'tenantId', 'callerId', 'traceId',
-        ];
-        for (const field of removedFields) {
-            expect(tombObj).not.toHaveProperty(field);
+        // (b) nothing else is present: an allowlist, so an ownership or bookkeeping field added later can never ship
+        // unnoticed (a list of forbidden fields would have to know its name first).
+        const documentedFields = ['id', 'recordType', 'deletedBy', 'deleteVersionId', 'deletionReason', 'deletedAt'];
+        for (const field of Object.keys(tombObj)) {
+            expect(documentedFields).toContain(field);
         }
     });
 
@@ -723,14 +724,8 @@ describe('records: typed array fields', () => {
         ['a boolean element', { flags: true }],
     ];
 
-    // A SEMANTIC search with a range over an array field's elements answers 200 with an empty list (a known limitation). Exactly these two SEMANTIC cases are skipped, visibly; TEXT and HYBRID still run them. Delete this set and the skip below when the limitation is fixed.
-    const semanticRangeSkipped = new Set(['a number element in a range', 'a date element in a range']);
     for (const mode of ['TEXT', 'SEMANTIC', 'HYBRID'] as const) {
         for (const [label, filters] of filtersMatchingOnlyTheFirst) {
-            if (mode === 'SEMANTIC' && semanticRangeSkipped.has(label)) {
-                test.skip(`${mode}: ${label} (skipped: a range over an array field's elements matches nothing in SEMANTIC mode, a known limitation)`, () => {});
-                continue;
-            }
             test(`${mode}: ${label}`, async () => {
                 const results = await client.search.content({
                     query: 'food bank volunteer shift',
@@ -804,11 +799,6 @@ describe('records: a number list under a field name first used for text', () => 
     });
 
     for (const mode of ['TEXT', 'SEMANTIC', 'HYBRID'] as const) {
-        if (mode === 'SEMANTIC') {
-            // The range half of this case matches nothing in SEMANTIC mode (a known limitation), so the SEMANTIC case is skipped, visibly; TEXT and HYBRID still run it. Delete this branch when the limitation is fixed.
-            test.skip(`${mode}: an element and a range still match the number list (skipped: a range over an array field's elements matches nothing in SEMANTIC mode, a known limitation)`, () => {});
-            continue;
-        }
         test(`${mode}: an element and a range still match the number list`, async () => {
             for (const filter of [7, { $gte: 5, $lte: 10 }]) {
                 const results = await client.search.content({

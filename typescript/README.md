@@ -77,6 +77,7 @@ Every spec in `tests/` is listed here. They run independently — read one on it
 | `stream-tolerance` | What this SDK's stream decoder does with a stream it did not expect, for chat, RAG and document ask: an event type or a field it does not know, an unknown event where `done` would be, keepalive comment lines, a frame that is not valid JSON or not an object, a connection cut mid-frame, and frames split across network writes (so a multi-byte character arrives in two pieces). The outcome of each case is pinned — which events are delivered and whether the call throws — and it differs between the TypeScript, Python and Java SDKs, so write your stream loop to handle them. It replays the streams in `fixtures/sse-tolerance/` through a local server, so it makes no API calls; `run.sh` still needs both variables set, and any placeholder value works. |
 | `provider-alias` | A `providerAlias` the tenant has not configured is refused with a `403` that names the alias, on chat, RAG and document ask. |
 | `models` | The current model catalog, the retired aliases it no longer lists, plan gating and per-region pricing. |
+| `search-created-before-edit` | `createdBefore` filters on when content was created, not when it was last indexed: a record created before the bound and edited more than a minute after it is still returned by a keyword search. |
 
 **Scripts & triggers**
 
@@ -94,6 +95,8 @@ Every spec in `tests/` is listed here. They run independently — read one on it
 |---|---|
 | `agents` | The stored-agent lifecycle on `/v1/agents`: a create fills in the documented defaults at version 1, and a second create of the same name returns the existing agent unchanged; `?upsert=true` writes a new version only when the definition differs; `PUT` writes the next version, a stale `expectedVersion` is a `409`, and earlier versions stay readable with `?version=N`; a tool outside the catalog, a write tool without `allowWrites`, and a budget below the minimum are each a `400`; retire, restore and purge; a definition at the 32,000-character prompt limit stores; an unknown id is a `404`. It starts no run and spends nothing. |
 | `runs` | A stored agent with one read-only tool runs end to end through `POST /v1/runs`: the event stream carries a `tool.completed` event and ends with one terminal `run.completed`, and the settled charge is non-zero, within the run's cap, and the same on the stream and on `GET /v1/runs/{id}`. A repeated `Idempotency-Key` starts nothing, cancelling a run that has already ended changes nothing, and an unknown run id is a `404`. **It is opt-in:** it is skipped unless you set `VECTROS_SMOKE_RUNS=1`. It makes a real, billed run (a few hundredths of a cent), needs agent runs switched on for your account by its owner, and its charge checks assume a prepaid inference balance (use the key of a prepaid tenant) (it uses `VECTROS_RUN_SMOKE_API_KEY` when set, otherwise `VECTROS_API_KEY`); `VECTROS_SMOKE_AGENT_MODEL` picks the model; `VECTROS_SMOKE_RUN_CONCURRENCY` sets how many runs start at once. |
+| `concurrent-writes` | Many writes of one account at the same moment are queued, not refused: twenty concurrent script executions all commit and are counted in `GET /v1/usage`, and a burst of run starts beside chat calls is held to the account's concurrent-run cap (a per-user cap of 1 to 5; with a higher one the run part warns and checks nothing). The run part makes real, billed runs and is skipped unless you set `VECTROS_SMOKE_RUNS=1`. |
+| `run-burst.unit` | An offline check of how `concurrent-writes` judges a burst; it calls no API. |
 
 **Identity, access & auth**
 
@@ -111,6 +114,7 @@ Every spec in `tests/` is listed here. They run independently — read one on it
 | `issuers-token-exchange` | The trusted BYO-IdP issuer registry and RFC 8693 token exchange. |
 | `invite-validation` | The validation rules around sub-user invitations: the frozen email while an invitation is outstanding, a profile role that must exist, activation only by accepting the invitation, and `acceptUrl` validated whenever it is supplied. |
 | `status-validation` | `status` on the update paths — normalised and validated the way the create paths always were. |
+| `ensure-namespaces.unit` | An offline check of the step that registers `org` and `client` before the first spec: a namespace the account has is left alone, and a refusal or an unreachable API is a warning, never a stopped run. It calls no API. |
 
 **Contexts, operations & the contract**
 
@@ -135,12 +139,14 @@ Every spec in `tests/` is listed here. They run independently — read one on it
 ## Credentials
 
 Most examples run with your live API key (`VECTROS_API_KEY`) and the base URL.
+The TypeScript examples write `org` and `client` scope values, so they register those two namespaces on your account before the first spec runs, when the account does not have them yet (tenant-wide, entity-backed). This needs your root API key; with any other key, register both yourself first (`POST /v1/namespaces`).
 Two more drive specific examples (`VECTROS_TEST_API_KEY` is skipped cleanly when unset; the
 behaviour without `VECTROS_LIVE_TENANT_ID` is described below):
 
 - `VECTROS_TEST_API_KEY` — your test-environment key (every account has one), for
   the tenant-isolation examples.
-- `VECTROS_SMOKE_RUNS=1` — opts in to the `runs` example, which makes a real, billed agent run (skipped otherwise). `VECTROS_RUN_SMOKE_API_KEY` — optional: the key that example uses instead of `VECTROS_API_KEY`.
+- `VECTROS_SMOKE_RUNS=1` — opts in to the `runs` example and the run part of `concurrent-writes`, which make real, billed agent runs (skipped otherwise). `VECTROS_RUN_SMOKE_API_KEY` — optional: the key `runs` and `concurrent-writes` use instead of `VECTROS_API_KEY`.
+- `VECTROS_PUBLIC_SMOKE_API_KEY` — optional: the key the examples that need public access (marked above, and the public view part of `instant-field`) use, for an account that has public access turned on. Without it they use `VECTROS_RUN_SMOKE_API_KEY` when that is set, then `VECTROS_API_KEY`.
 - `VECTROS_LIVE_TENANT_ID` — your tenant id. Needed by every example that mints a
   scoped key against a specific context: `cross-context-isolation`, `app-contexts`,
   `access-profiles`, `capabilities`, `token-assume`, `erasure-requests`, `invite-validation`,

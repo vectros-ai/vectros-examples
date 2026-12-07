@@ -159,7 +159,7 @@ describe('search', () => {
 
         const docHit = (results.results ?? []).find((r) => r.documentId === docId);
         const recordHit = (results.results ?? []).find((r) => r.documentId === recordId);
-        expect(docHit?.sourceType).toBe('PartnerDocument');
+        expect(docHit?.sourceType).toBe('Document');
         expect(recordHit?.sourceType).toBe('GenericRecord');
     });
 

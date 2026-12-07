@@ -215,7 +215,7 @@ describe('schema lineage (basedOn / specificityRank)', () => {
 
     test('specificityRank breaks the tie when a caller holds two scope dimensions during basedOn resolution', async () => {
         // A caller can hold values in at most two scope dimensions. Register a
-        // custom namespace ranked ABOVE the built-in `org` namespace so a
+        // custom namespace ranked ABOVE the `org` namespace so a
         // caller holding both an org-scope variant and a namespace-scope
         // variant resolves to the more specific one.
         const recordType = `smoke_lineage_rank_${uniqueTag()}`;
@@ -239,7 +239,7 @@ describe('schema lineage (basedOn / specificityRank)', () => {
             await client.identity.registerNamespace({
                 body: {
                     namespace,
-                    specificityRank: 999_000, // more specific than the built-in namespaces
+                    specificityRank: 999_000, // more specific than the `org` and `client` namespaces
                     entityBacked: false,
                 },
             });

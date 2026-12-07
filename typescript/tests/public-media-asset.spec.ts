@@ -25,15 +25,15 @@
  * environment that processes public-media uploads to run those walks.
  *
  * PRECONDITION: public access must be turned on for the test tenant of the key's
- * account (the account owner turns it on). The key is `VECTROS_RUN_SMOKE_API_KEY`
- * when set, otherwise `VECTROS_API_KEY`. Without that switch a schema with a `publicView` is refused with
+ * account (the account owner turns it on). The key is `publicAccessApiKey()`'s pick:
+ * `VECTROS_PUBLIC_SMOKE_API_KEY`, else `VECTROS_RUN_SMOKE_API_KEY`, else `VECTROS_API_KEY`. Without that switch a schema with a `publicView` is refused with
  * `PUBLIC_ACCESS_NOT_ENABLED`, and this spec FAILS saying so rather than
  * skipping: a skipped run is not evidence.
  *
  * Raw `fetch`, not the SDK: the assertions are about the wire contract, and the
  * SDK in use may predate these properties.
  */
-import { pollUntil, presignedUploadHeaders, tryCleanup, uniqueTag } from '../src/helpers';
+import { pollUntil, presignedUploadHeaders, tryCleanup, uniqueTag, publicAccessApiKey } from '../src/helpers';
 
 function baseUrl(): string {
     const u = process.env.VECTROS_API_BASE_URL;
@@ -42,9 +42,7 @@ function baseUrl(): string {
 }
 
 function apiKey(): string {
-    const k = process.env.VECTROS_RUN_SMOKE_API_KEY || process.env.VECTROS_API_KEY;
-    if (!k) throw new Error('VECTROS_API_KEY (or VECTROS_RUN_SMOKE_API_KEY) required');
-    return k;
+    return publicAccessApiKey();
 }
 
 interface Reply {

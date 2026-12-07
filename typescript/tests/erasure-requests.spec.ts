@@ -242,11 +242,9 @@ describe('erasure requests', () => {
         })).rejects.toMatchObject({ statusCode: 403 });
     });
 
-    // `purge` removes a subject's audit history, which it can only find for users, orgs and clients.
-    // Accepting it for any other subject type would complete with a
-    // certificate that still said `purge` for a history that was never purged, so it is refused up front,
-    // before anything is resolved or erased. The control is the same `purge` on a supported type: it gets
-    // past that check and fails later, on the subject, with a different message. Neither call creates a job.
+    // `purge` removes a subject's audit history, for a user or an entity-backed namespace. A request is checked for its subject
+    // first: an unknown subject is refused with 400 before anything is erased, whatever its type, and neither call
+    // creates a job.
     describe('auditDisposition purge', () => {
         const unknownSubject = '00000000-0000-0000-0000-000000000000';
         const refusal = async (subjectType: string): Promise<{ statusCode?: number; body?: { message?: string } }> => {
@@ -260,18 +258,53 @@ describe('erasure requests', () => {
             throw new Error('expected the request to be refused');
         };
 
-        test('is refused with 400 for a subject type whose audit history cannot be purged', async () => {
-            const rejected = await refusal('smoke_custom');
-            expect(rejected.statusCode).toBe(400);
-            expect(rejected.body?.message ?? '').toMatch(/only supported for subjectType/);
-        });
-
-        test('control: the same purge on a supported type gets past that check and fails on the subject', async () => {
+        test('an unknown user subject is refused with 400, naming the subject', async () => {
             const rejected = await refusal('user');
             expect(rejected.statusCode).toBe(400);
             expect(rejected.body?.message ?? '').toMatch(/No such user subject/);
-            expect(rejected.body?.message ?? '').not.toMatch(/only supported for subjectType/);
         });
+
+        test('an unknown subject of another type is refused the same way: purge is not limited by subject type', async () => {
+            const rejected = await refusal('smoke_custom');
+            expect(rejected.statusCode).toBe(400);
+            expect(rejected.body?.message ?? '').toMatch(/No such smoke_custom subject/);
+        });
+
+        // The positive half: `purge` is ACCEPTED for an org and for an entity of a namespace registered here (entity-backed),
+        // not only for a user. Each subject is fresh and owns nothing, and the request names one fresh context, so the sweep
+        // is small; the subject's identity is kept (a partial request), and removed below.
+        test('purge is accepted for an org and for an entity-backed namespace, and completes', async () => {
+            const ctxId = ('erasepurge' + uniqueTag()).slice(0, 31);
+            contextsToRemove.push(ctxId);
+            await client.auth.createAppContext({ body: { contextId: ctxId, name: 'erasure-requests spec (purge)' } });
+            const namespace = ('erasens' + uniqueTag()).toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 32);
+            await client.identity.registerNamespace({ body: {
+                namespace, specificityRank: 10_000 + Math.floor(Math.random() * 900_000), entityBacked: true,
+            } });
+            const org = await client.identity.createEntity({ namespace: 'org', body: {
+                externalId: 'erasure-purge-org-' + uniqueTag(), name: 'Erasure Purge Org',
+            } });
+            const custom = await client.identity.createEntity({ namespace, body: {
+                externalId: 'erasure-purge-' + uniqueTag(), name: 'Erasure Purge Entity',
+            } });
+            try {
+                for (const [subjectType, subjectId] of [['org', org.id!], [namespace, custom.id!]]) {
+                    const submitted = (await client.compliance.createErasureRequest({
+                        subjectType, subjectId, contextScope: [ctxId], auditDisposition: 'purge',
+                    })) as ErasureResponse;
+                    expect(submitted.status).toBe('accepted');
+                    expect(submitted.requestId).toBeTruthy();
+                    const done = await pollErasureUntilDone(submitted.requestId!);
+                    expect(done.status).toBe('completed');
+                    expect(done.certificate?.identityRetained).toBe(true);
+                }
+            } finally {
+                await tryCleanup('org entity', () => client.identity.deleteEntity({ namespace: 'org', id: org.id! }));
+                await tryCleanup('custom entity', () => client.identity.deleteEntity({ namespace, id: custom.id! }));
+                await tryCleanup('namespace', () => client.identity.deleteNamespace({ namespace }));
+                await tryCleanup('context', () => client.auth.deleteAppContext({ contextId: ctxId, confirm: ctxId }));
+            }
+        }, 2 * ERASURE_DONE_TIMEOUT_MS + 60_000);
     });
 });
 

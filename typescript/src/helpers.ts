@@ -508,3 +508,17 @@ export function withSize<T extends object>(request: T, body: Uint8Array | string
     const size = typeof body === 'string' ? Buffer.byteLength(body) : body.byteLength;
     return { ...request, size } as T & { size: number };
 }
+
+/**
+ * The API key of the account the public-access specs act on: `VECTROS_PUBLIC_SMOKE_API_KEY` when set, else
+ * `VECTROS_RUN_SMOKE_API_KEY`, else `VECTROS_API_KEY`. Public access is switched on by an account owner, so these specs
+ * need the key of an account whose owner turned it on (and registered the `org` namespace); a key of an account without
+ * the switch gets `PUBLIC_ACCESS_NOT_ENABLED`.
+ */
+export function publicAccessApiKey(): string {
+    const key = process.env.VECTROS_PUBLIC_SMOKE_API_KEY
+        || process.env.VECTROS_RUN_SMOKE_API_KEY
+        || process.env.VECTROS_API_KEY;
+    if (!key) throw new Error('VECTROS_PUBLIC_SMOKE_API_KEY, VECTROS_RUN_SMOKE_API_KEY or VECTROS_API_KEY required');
+    return key;
+}

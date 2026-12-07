@@ -13,7 +13,7 @@
  *      domain with `PUBLIC_VIEW_GEO_PRECISION_INVALID`.
  *
  * OPT-IN (GEO_SEARCH_CHECK=1), like the other geo checks: geo fields are turned on per tenant, so the default suite leaves this
- * spec out. The key is `VECTROS_RUN_SMOKE_API_KEY` when set (the account whose owner turned public access on), otherwise `VECTROS_API_KEY`. When it is opted in, BOTH preconditions must hold on the SAME account that key belongs to: public access is turned
+ * spec out. The key is `publicAccessApiKey()`'s pick (`VECTROS_PUBLIC_SMOKE_API_KEY`, else `VECTROS_RUN_SMOKE_API_KEY`, else `VECTROS_API_KEY`). When it is opted in, BOTH preconditions must hold on the SAME account that key belongs to: public access is turned
  * on (the account owner's own setting), and geo fields are on for that key's tenant, which an owner of the account turns on by
  * signing the Geocoding waiver in the developer portal. Without either, the schema write is refused and this spec FAILS naming the one that is missing, rather
  * than skipping: a skipped opted-in run is not evidence.
@@ -21,7 +21,7 @@
  * The routes are called over HTTP directly, so the spec does not depend on an SDK release that has the new key.
  */
 import { rateLimitAwareFetch } from '../src/rateLimitFetch';
-import { uniqueTag, tryCleanup } from '../src/helpers';
+import { uniqueTag, tryCleanup, publicAccessApiKey } from '../src/helpers';
 
 type Json = Record<string, any>;
 interface Reply { status: number; body: Json }
@@ -32,11 +32,9 @@ function baseUrl(): string {
     return u.replace(/\/+$/, '');
 }
 
-/** The key of the account that has public access on: `VECTROS_RUN_SMOKE_API_KEY` when set, otherwise `VECTROS_API_KEY`. */
+/** The key of the account that has public access on (see `publicAccessApiKey()`). */
 function apiKey(): string {
-    const key = process.env.VECTROS_RUN_SMOKE_API_KEY || process.env.VECTROS_API_KEY;
-    if (!key) throw new Error('VECTROS_API_KEY (or VECTROS_RUN_SMOKE_API_KEY) required');
-    return key;
+    return publicAccessApiKey();
 }
 
 async function call(method: string, path: string, body?: Json): Promise<Reply> {

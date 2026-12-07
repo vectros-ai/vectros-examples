@@ -8,12 +8,24 @@
  * token's own claim; `allowedActions` against what was requested, since the `scope` claim is
  * compressed and cannot be read back here.
  *
- * `scopeFilters` narrows a search by more than one ownership dimension at once. It is mutually
+ * `scopeFilters` narrows a search by more than one ownership dimension at once, or by several
+ * values of one (one namespace may repeat, meaning any of its values). It is mutually
  * exclusive with the single-dimension `scope`, and that exclusivity is ENFORCED rather than silently
  * resolved in favour of one of them — which is what separates a field that is honoured from one that
- * is accepted and ignored. The same field exists on `POST /v1/rag`; that path is not covered here.
+ * is accepted and ignored. The same field exists on `POST /v1/rag`'s search block; its positive cell is below.
+ *
+ * The POSITIVE repeated-namespace cells send one namespace 50 times (the cap) to the real index engines: the keyword
+ * engine (TEXT), the vector index (HYBRID) and RAG. A unit test runs the helper against mocked engines, so these are
+ * the evidence that the engines accept a list-valued scope filter of that size. They assert acceptance (200 and a
+ * well-formed body), not matches: no row carries these probe values.
  */
 import { client } from '../src/client';
+import { collectStream, withRateLimitRetry } from '../src/helpers';
+
+/** One namespace named `n` times: the any-of form, at most 50 entries. */
+function oneNamespaceRepeated(n: number): string[] {
+    return Array.from({ length: n }, (_, i) => `org:smoke-probe-any-${i}`);
+}
 
 /** Decode a JWT's payload without verifying it — this is a test reading its own minted token. */
 function claims(token: string): any {
@@ -92,11 +104,45 @@ describe('scopeFilters on search', () => {
         })).rejects.toMatchObject({ statusCode: 400 });
     });
 
-    test('naming one namespace twice in scopeFilters is refused', async () => {
-        // One value per namespace: two would be an unanswerable AND over the same axis.
+    test.each(['TEXT', 'HYBRID'] as const)(
+        'one namespace repeated 50 times is accepted by the %s engine', async (mode) => {
+            const resp: any = await withRateLimitRetry(() => client.search.content({
+                query: 'smoke scope filter probe',
+                mode,
+                scopeFilters: oneNamespaceRepeated(50),
+                limit: 1,
+            }));
+            expect(Array.isArray(resp.results)).toBe(true);
+        });
+
+    test('POST /v1/rag accepts one namespace repeated 50 times in its search block', async () => {
+        const stream = await withRateLimitRetry(() => client.inference.ragInference({
+            query: 'smoke scope filter probe',
+            search: { mode: 'HYBRID', limit: 1, scopeFilters: oneNamespaceRepeated(50) },
+            maxTokens: 256,
+        }));
+        const events = await collectStream<any>(stream);
+        const searchResults = events.find((e) => e.event === 'search_results');
+        expect(searchResults).toBeDefined();
+        expect(Array.isArray(searchResults.results)).toBe(true);
+        expect(events.filter((e) => e.event === 'error')).toHaveLength(0);
+        expect(events.filter((e) => e.event === 'done')).toHaveLength(1);
+    });
+
+    test('a second repeated namespace in scopeFilters is refused', async () => {
+        // One namespace may repeat (any of its values); a second one would need an OR per namespace
+        // inside the AND, which the search cannot carry, so it is refused before anything is searched.
         await expect(client.search.content({
             query: 'smoke',
-            scopeFilters: ['org:smoke-probe-a', 'org:smoke-probe-b'],
+            scopeFilters: ['org:smoke-probe-a', 'org:smoke-probe-b', 'client:smoke-probe-x', 'client:smoke-probe-y'],
+            limit: 1,
+        })).rejects.toMatchObject({ statusCode: 400 });
+    });
+
+    test('naming the same scopeFilters entry twice is refused', async () => {
+        await expect(client.search.content({
+            query: 'smoke',
+            scopeFilters: ['org:smoke-probe-a', 'org:smoke-probe-a'],
             limit: 1,
         })).rejects.toMatchObject({ statusCode: 400 });
     });

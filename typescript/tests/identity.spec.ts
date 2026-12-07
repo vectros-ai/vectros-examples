@@ -5,9 +5,10 @@
  * scope values as the primary multi-tenancy primitive for scoped tokens.
  * Also covers the /v1/ping identity-binding contract.
  *
- * `org` and `client` are built-in entity-backed namespaces, so no namespace
- * registration is needed to use them; a custom namespace (e.g. `team`) is
- * registered first via `POST /v1/namespaces`.
+ * `org` and `client` are entity-backed namespaces like any other: an account
+ * registers them with `POST /v1/namespaces` before a write adds a `scope:org` or
+ * `scope:client` value (the suite's global setup, `src/ensureNamespaces.ts`,
+ * does it once). A custom namespace (e.g. `team`) is registered the same way.
  */
 import { client, getScopedClient } from '../src/client';
 import { uniqueTag, pollUntilIndexed, tryCleanup } from '../src/helpers';

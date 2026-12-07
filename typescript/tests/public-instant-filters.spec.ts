@@ -15,7 +15,7 @@
  *   7. each answer is the same in the three search modes the type offers, and is the same set of records the authenticated
  *      `POST /v1/search` returns for the same range.
  *
- * PRECONDITIONS, on the account of `VECTROS_RUN_SMOKE_API_KEY` (when set, otherwise `VECTROS_API_KEY`): public access is turned on, a
+ * PRECONDITIONS, on the account of the key `publicAccessApiKey()` picks (`VECTROS_PUBLIC_SMOKE_API_KEY`, else `VECTROS_RUN_SMOKE_API_KEY`, else `VECTROS_API_KEY`): public access is turned on, a
  * public budget is chosen, and the account owner allows public `text`, `semantic` and `hybrid` search. Each missing precondition FAILS
  * the spec, naming it.
  *
@@ -24,7 +24,7 @@
  * issued is left active (revoking one also revokes every older key of its app context), and the next run reuses it.
  */
 import { rateLimitAwareFetch } from '../src/rateLimitFetch';
-import { uniqueTag, tryCleanup, sleep } from '../src/helpers';
+import { uniqueTag, tryCleanup, sleep, publicAccessApiKey } from '../src/helpers';
 
 type Json = Record<string, any>;
 interface Reply { status: number; body: Json; retryAfter?: string | null }
@@ -41,8 +41,7 @@ function parse(text: string): Json {
 }
 
 async function call(method: string, path: string, body?: Json): Promise<Reply> {
-    const key = process.env.VECTROS_RUN_SMOKE_API_KEY || process.env.VECTROS_API_KEY;
-    if (!key) throw new Error('VECTROS_API_KEY (or VECTROS_RUN_SMOKE_API_KEY) required');
+    const key = publicAccessApiKey();
     const resp = await rateLimitAwareFetch(`${baseUrl()}${path}`, {
         method,
         headers: { Authorization: `Bearer ${key}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },

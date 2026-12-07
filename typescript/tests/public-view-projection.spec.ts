@@ -15,14 +15,15 @@
  * guarantees (the copy deleted in the record's own transaction, zero copy rows after erasure) are not checked here.
  *
  * PRECONDITION: public access must be turned on for the test tenant of the key's account (the account owner
- * turns it on). The key is `VECTROS_RUN_SMOKE_API_KEY` when set, otherwise `VECTROS_API_KEY`. Without that switch
+ * turns it on). The key is `publicAccessApiKey()`'s pick (`VECTROS_PUBLIC_SMOKE_API_KEY`, else
+ * `VECTROS_RUN_SMOKE_API_KEY`, else `VECTROS_API_KEY`). Without that switch
  * the schema write is refused with `PUBLIC_ACCESS_NOT_ENABLED`, and this spec FAILS saying so, rather than
  * skipping: a skipped run is not evidence.
  *
  * The new routes are called over HTTP directly, so the spec does not depend on an SDK release that has them.
  */
 import { rateLimitAwareFetch } from '../src/rateLimitFetch';
-import { uniqueTag, tryCleanup, sleep, SKIP_SLOW } from '../src/helpers';
+import { uniqueTag, tryCleanup, sleep, SKIP_SLOW, publicAccessApiKey } from '../src/helpers';
 
 type Json = Record<string, any>;
 interface Reply { status: number; body: Json }
@@ -34,8 +35,7 @@ function baseUrl(): string {
 }
 
 async function call(method: string, path: string, body?: Json): Promise<Reply> {
-    const key = process.env.VECTROS_RUN_SMOKE_API_KEY || process.env.VECTROS_API_KEY;
-    if (!key) throw new Error('VECTROS_API_KEY (or VECTROS_RUN_SMOKE_API_KEY) required');
+    const key = publicAccessApiKey();
     const resp = await rateLimitAwareFetch(`${baseUrl()}${path}`, {
         method,
         headers: { Authorization: `Bearer ${key}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
