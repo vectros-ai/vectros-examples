@@ -69,6 +69,14 @@ describe('access-profiles', () => {
             try {
                 const loaded = await client.auth.getRole({ contextId: ctxId, roleId });
                 expect(loaded.roleId).toBe(roleId);
+                // API 0.53.0 or later: a role read reports how close its permissions are to the scope-size limit, measured as a
+                // sign-in measures them. One small clause is far under every limit.
+                const size = (loaded as unknown as { scopeSize?: {
+                    compressedBytes: number; limitBytes: number; clauses: number; clauseLimit: number; overLimit: boolean;
+                } }).scopeSize;
+                expect(size).toMatchObject({ limitBytes: 5632, clauseLimit: 300, clauses: 1, overLimit: false });
+                expect(size!.compressedBytes).toBeGreaterThan(0);
+                expect(size!.compressedBytes).toBeLessThan(size!.limitBytes);
 
                 const updated = await client.auth.updateRole({
                     contextId: ctxId,

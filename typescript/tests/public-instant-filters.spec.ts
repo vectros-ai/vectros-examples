@@ -11,6 +11,14 @@
  *   3. an exact filter matches that millisecond and no other;
  *   4. a range is inclusive at both ends, to the millisecond, so a day is `T00:00:00.000Z` to `T23:59:59.999Z`;
  *   5. a set of moments matches any of them, and an array matches when any element matches;
+ *   5a. an exclusion (`filter.startsAt.ne`, `filter.startsAt.nin`) keeps every other record, and keeps the records with no `startsAt` at
+ *      all (the two that hold only an array), in every mode; an exclusion on an array field is refused;
+ *   5b. a bound that leaves its own value out (`filter.startsAt.gt`, `filter.startsAt.lt`) and a range with an exclusion on one field
+ *      (`.from`, `.to` and `.ne` together) match to the millisecond, in every mode;
+ *   5c. a range on the filterable string `code` (each record holds its label) compares by code point in text search, and is refused in
+ *      semantic and hybrid search; a set of 25 values is taken, and more filter values than a search takes are refused;
+ *   5d. exclusive bounds on the number `seq` and the date `day` (the moment's day) match the same records in every mode, and a sixth
+ *      ranged field, `.from` beside `.gt`, an empty exclusive range and a `q` of 33 words are refused, while a `q` of 512 characters is taken;
  *   6. every other spelling of a moment is refused `400`, and so is a range on an array;
  *   7. each answer is the same in the three search modes the type offers, and is the same set of records the authenticated
  *      `POST /v1/search` returns for the same range.
@@ -120,6 +128,8 @@ const SHIFTS: Record<string, string[]> = {
     Y: ['2026-11-22T08:00:00.000Z'],
 };
 const ms = (iso: string): number => Date.parse(iso);
+/** The moments that also carry `seq` (1 to 8, in this order) and `day`. */
+const SEQ = ['H', 'A', 'B', 'C', 'D', 'E', 'F', 'G'];
 
 describe('public search: an instant field', () => {
     let schemaId: string | undefined;
@@ -167,6 +177,9 @@ describe('public search: an instant field', () => {
             fields: [
                 { fieldId: 'title', fieldType: 'string', searchable: true },
                 { fieldId: 'state', fieldType: 'string', filterable: true },
+                { fieldId: 'code', fieldType: 'string', filterable: true },
+                { fieldId: 'seq', fieldType: 'number', filterable: true },
+                { fieldId: 'day', fieldType: 'date', filterable: true },
                 { fieldId: 'startsAt', fieldType: 'instant', filterable: true },
                 { fieldId: 'shifts', fieldType: 'array', itemType: 'instant', filterable: true },
             ],
@@ -185,13 +198,17 @@ describe('public search: an instant field', () => {
         userId = user.body.id as string;
 
         const write = async (label: string, extra: Json): Promise<void> => {
-            const r = await call('POST', '/v1/records', { typeName, schemaId, userId, payload: { title, state: 'open', ...extra } });
+            const r = await call('POST', '/v1/records', { typeName, schemaId, userId, payload: { title, state: 'open', code: label, ...extra } });
             expectStatus(r, 201);
             recordIds.push(r.body.id as string);
             labelByPublicId[r.body.publicId as string] = label;
             labelByRecordId[r.body.id as string] = label;
         };
-        for (const [label, startsAt] of Object.entries(MOMENTS)) await write(label, { startsAt });
+        // the moments from H to G also carry a sequence number in time order and their day; the earliest and latest moments do not
+        for (const [label, startsAt] of Object.entries(MOMENTS)) {
+            const seq = SEQ.indexOf(label);
+            await write(label, seq < 0 ? { startsAt } : { startsAt, seq: seq + 1, day: startsAt.slice(0, 10) });
+        }
         for (const [label, shifts] of Object.entries(SHIFTS)) await write(label, { shifts });
 
         appKey = await browserKey();
@@ -236,6 +253,16 @@ describe('public search: an instant field', () => {
         ['a set holding the earliest and a later moment', { 'startsAt.in': `${MOMENTS.MIN},${MOMENTS.C}` }, { startsAt: { $in: [MOMENTS.MIN, MOMENTS.C] } }, ['C', 'MIN']],
         ['a set of moments', { 'startsAt.in': `${MOMENTS.C},${MOMENTS.D}` }, { startsAt: { $in: [MOMENTS.C, MOMENTS.D] } }, ['C', 'D']],
         ['an array matches when any element matches', { shifts: '2026-11-20T12:00:00.000Z' }, { shifts: '2026-11-20T12:00:00.000Z' }, ['X']],
+        ['an exclusion keeps every other moment, and the records with no moment', { 'startsAt.ne': MOMENTS.D }, { startsAt: { $ne: MOMENTS.D } },
+            [...Object.keys(MOMENTS).filter((l) => l !== 'D'), ...Object.keys(SHIFTS)]],
+        ['an exclusion set keeps every moment not in it, and the records with no moment', { 'startsAt.nin': `${MOMENTS.C},${MOMENTS.D}` },
+            { startsAt: { $nin: [MOMENTS.C, MOMENTS.D] } },
+            [...Object.keys(MOMENTS).filter((l) => l !== 'C' && l !== 'D'), ...Object.keys(SHIFTS)]],
+        ['exclusive bounds at both ends of a day leave both moments out', { 'startsAt.gt': MOMENTS.A, 'startsAt.lt': MOMENTS.G }, { startsAt: { $gt: MOMENTS.A, $lt: MOMENTS.G } }, ['B', 'C', 'D', 'E', 'F']],
+        ['an exclusive lower bound leaves its moment out', { 'startsAt.gt': MOMENTS.C, 'startsAt.to': MOMENTS.E }, { startsAt: { $gt: MOMENTS.C, $lte: MOMENTS.E } }, ['D', 'E']],
+        ['an exclusive upper bound leaves its moment out', { 'startsAt.from': MOMENTS.C, 'startsAt.lt': MOMENTS.E }, { startsAt: { $gte: MOMENTS.C, $lt: MOMENTS.E } }, ['C', 'D']],
+        ['a range with an exclusion on one field', { 'startsAt.from': day20.from, 'startsAt.to': day20.to, 'startsAt.ne': MOMENTS.D },
+            { startsAt: { $gte: day20.from, $lte: day20.to, $ne: MOMENTS.D } }, ['A', 'B', 'C', 'E', 'F']],
         ['a set on an array matches when any element is in it', { 'shifts.in': '2026-11-22T08:00:00.000Z,2026-11-25T12:00:00.000Z' }, { shifts: { $in: ['2026-11-22T08:00:00.000Z', '2026-11-25T12:00:00.000Z'] } }, ['X', 'Y']],
     ];
 
@@ -248,6 +275,10 @@ describe('public search: an instant field', () => {
         expect(inside('2026-11-20T12:00:00.001Z', MOMENTS.E)).toEqual(['D', 'E']);
         expect(inside('2026-11-20T12:00:00.901Z', '2026-11-20T12:00:00.999Z')).toEqual([]);
         expect(inside(MOMENTS.MIN, MOMENTS.MAX)).toEqual(Object.keys(MOMENTS).sort());
+        const between = (lo: string, hi: string): string[] =>
+            Object.keys(MOMENTS).filter((l) => ms(MOMENTS[l]) > ms(lo) && ms(MOMENTS[l]) < ms(hi)).sort();
+        expect(between(MOMENTS.A, MOMENTS.G)).toEqual(['B', 'C', 'D', 'E', 'F']);
+        expect(inside(MOMENTS.C, '2026-11-20T12:00:00.999Z')).toEqual(['C', 'D']);
     });
 
     test.each(cases)('%s: the same answer in text, semantic and hybrid, and from the authenticated search', async (name, params, filters, expected) => {
@@ -269,6 +300,89 @@ describe('public search: an instant field', () => {
             expect(await publicLabels(params, 'filters-only')).toEqual([...expected].sort());
         }, 120_000);
 
+    test('a range on a string field compares by code point in text search, and is refused in semantic and hybrid search', async () => {
+        // the codes are the labels: A to H, MAX, MIN (upper case), X and Y
+        expect(await publicLabels({ 'code.from': 'B', 'code.lt': 'E' }, 'text')).toEqual(['B', 'C', 'D']);
+        expect(await publicLabels({ 'code.gt': 'H', 'code.to': 'MIN' }, 'text')).toEqual(['MAX', 'MIN']);
+        expect(await publicLabels({ 'code.from': 'A', 'code.to': 'Z', 'code.ne': 'D' }, 'text'))
+            .toEqual([...Object.keys(MOMENTS), ...Object.keys(SHIFTS)].filter((l) => l !== 'D').sort());
+        expect(await authenticatedLabels({ code: { $gte: 'B', $lt: 'E' } }, 'TEXT')).toEqual(['B', 'C', 'D']);
+        // a bound may hold a letter of any alphabet: one above every code matches nothing, one below every code matches all of them
+        expect(await publicLabels({ 'code.from': '\u00c9cole' }, 'text')).toEqual([]);
+        expect(await publicLabels({ 'code.lt': '\u00c9cole' }, 'text')).toEqual([...Object.keys(MOMENTS), ...Object.keys(SHIFTS)].sort());
+        // upper case before lower case: every code is upper case, so all from Y up to a lower-case bound is just Y
+        expect(await publicLabels({ 'code.from': 'Y', 'code.to': 'a' }, 'text')).toEqual(['Y']);
+        for (const mode of ['semantic', 'hybrid'] as const) {
+            const r = await search(appKey, { type: typeName, q: title, mode, 'filter.code.from': 'B' });
+            expectStatus(r, 400);
+            expect(r.body.errorCode).toBe('PUBLIC_SEARCH_FILTER_NOT_ALLOWED');
+            expect(JSON.stringify(r.body)).toContain('runs in text search only');
+        }
+        for (const bound of ['10000', '2026-01-01', 'true']) {
+            // a bound that could read as a number, a date or a boolean is refused: a string range compares text only
+            const r = await search(appKey, { type: typeName, q: title, mode: 'text', 'filter.code.from': bound });
+            expectStatus(r, 400);
+            expect(r.body.errorCode).toBe('PUBLIC_SEARCH_FILTER_NOT_ALLOWED');
+        }
+        const spaced = await search(appKey, { type: typeName, q: title, mode: 'text', 'filter.code.from': 'B C' });
+        expectStatus(spaced, 400);
+        expect(spaced.body.errorCode).toBe('PUBLIC_SEARCH_FILTER_NOT_ALLOWED');
+    }, 120_000);
+
+    test('a set of 25 values is taken, and more filter values than a search takes are refused', async () => {
+        const codes = Array.from({ length: 25 }, (_, i) => `C${String(i).padStart(2, '0')}`);
+        const twentyFive = await search(appKey, { type: typeName, q: title, mode: 'text', limit: '40', 'filter.code.in': ['A', ...codes.slice(1)].sort().join(',') });
+        expectStatus(twentyFive, 200);
+        expect(labels(twentyFive)).toEqual(['A']);
+        const params: Record<string, string> = { type: typeName, q: title, mode: 'text' };
+        for (const f of ['code', 'startsAt', 'shifts', 'state', 'title']) params[`filter.${f}.nin`] = codes.join(',');
+        const tooMany = await search(appKey, params);
+        expectStatus(tooMany, 400);
+        expect(JSON.stringify(tooMany.body)).toContain('at most 100');
+    }, 60_000);
+
+    test('exclusive bounds on a number and a date field match the same records in every mode', async () => {
+        // seq: H=1, A=2, B=3, C=4, D=5, E=6, F=7, G=8; day: H on the 19th, A to F on the 20th, G on the 21st
+        const rows: Array<[Record<string, string>, string[]]> = [
+            [{ 'seq.gt': '2', 'seq.lt': '5' }, ['B', 'C']],
+            [{ 'seq.gt': '7' }, ['G']],
+            [{ 'seq.from': '2', 'seq.lt': '3', 'seq.ne': '2' }, []],
+            [{ 'seq.from': '1', 'seq.to': '8', 'seq.ne': '4' }, ['A', 'B', 'D', 'E', 'F', 'G', 'H']],
+            [{ 'day.gt': '2026-11-19' }, ['A', 'B', 'C', 'D', 'E', 'F', 'G']],
+            [{ 'day.lt': '2026-11-20' }, ['H']],
+            [{ 'day.gt': '2026-11-19', 'day.lt': '2026-11-21' }, ['A', 'B', 'C', 'D', 'E', 'F']],
+        ];
+        for (const [params, expected] of rows) {
+            for (const mode of ['text', 'semantic', 'hybrid'] as const) {
+                expect({ params, mode, labels: await publicLabels(params, mode) }).toEqual({ params, mode, labels: [...expected].sort() });
+            }
+        }
+    }, 300_000);
+
+    test('a sixth ranged field, from beside gt, an empty exclusive range and a q of 33 words are refused; a q of 512 characters is taken', async () => {
+        const refused: Array<Record<string, string>> = [
+            { 'filter.seq.from': '1', 'filter.seq.gt': '1' },
+            // a number field holds fractions too (3.5 lies between 3 and 4), so only equal exclusive bounds leave no number between them
+            { 'filter.seq.gt': '3', 'filter.seq.lt': '3' },
+            { 'filter.startsAt.gt': MOMENTS.A, 'filter.startsAt.lt': MOMENTS.B },
+            { 'filter.day.gt': '2026-11-20', 'filter.day.lt': '2026-11-21' },
+            { 'filter.code.in': 'A', 'filter.seq.from': '1', 'filter.day.from': '2026-11-20', 'filter.startsAt.from': MOMENTS.A,
+                'filter.shifts.in': MOMENTS.A, 'filter.title.from': 'A' },
+        ];
+        for (const extra of refused) {
+            const r = await search(appKey, { type: typeName, q: title, mode: 'text', ...extra });
+            expectStatus(r, 400);
+            expect({ extra, errorCode: r.body.errorCode }).toEqual({ extra, errorCode: 'PUBLIC_SEARCH_FILTER_NOT_ALLOWED' });
+        }
+        const words33 = Array.from({ length: 33 }, (_, i) => `w${i}`).join('.');
+        const long = await search(appKey, { type: typeName, q: words33, mode: 'text' });
+        expectStatus(long, 400);
+        expect(long.body.errorCode).toBe('PUBLIC_REQUEST_INVALID');
+        const q512 = `${title} ${'x'.repeat(511 - title.length)}`;
+        expect(q512.length).toBe(512);
+        expectStatus(await search(appKey, { type: typeName, q: q512, mode: 'text' }), 200);
+    }, 120_000);
+
     test('a set not in ascending order, or with a repeat, is refused', async () => {
         for (const value of [`${MOMENTS.D},${MOMENTS.C}`, `${MOMENTS.C},${MOMENTS.C}`]) {
             const r = await search(appKey, { type: typeName, q: title, mode: 'text', 'filter.startsAt.in': value });
@@ -287,6 +401,14 @@ describe('public search: an instant field', () => {
             }
         }
     }, 240_000);
+
+    test('an exclusion on an array field is refused', async () => {
+        for (const param of ['filter.shifts.ne', 'filter.shifts.nin']) {
+            const r = await search(appKey, { type: typeName, q: title, mode: 'text', [param]: MOMENTS.C });
+            expectStatus(r, 400);
+            expect(r.body.errorCode).toBe('PUBLIC_SEARCH_FILTER_NOT_ALLOWED');
+        }
+    }, 60_000);
 
     test('a range with its lower bound after its upper bound, and a range on an array, are refused', async () => {
         const backwards = await search(appKey, { type: typeName, q: title, mode: 'text', 'filter.startsAt.from': MOMENTS.D, 'filter.startsAt.to': MOMENTS.C });

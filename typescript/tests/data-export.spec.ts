@@ -1,5 +1,5 @@
 /**
- * data-export.spec.ts — POST/GET /v1/admin/export (a context export).
+ * data-export.spec.ts — POST/GET /v1/admin/export (a context export, and a subject export of one person).
  *
  * Exercises the public HTTP contract end to end and checks the artifact itself, not just the status: submit a context export of a
  * throwaway context, poll it to `completed`, download the manifest and the first volume through the links the API returns, and verify
@@ -11,7 +11,8 @@
  * SAFETY: `contextScope` names only a context this test creates, so the export reads nothing else of the shared account; the context
  * is removed afterwards. Requires a ROOT api key (the export routes refuse a scoped credential).
  *
- * LIMITS: one export runs at a time in each environment and the plan allows each environment a few a day. A `409 export_already_running` means another export
+ * LIMITS: one tenant or context export runs at a time in each environment and the plan allows each environment a few a day; a subject
+ * export runs one at a time per person and counts against its own daily number. A `409 export_already_running` means another export
  * of this account is in flight (a concurrent run of this spec); a `429 export_daily_limit` means the day's exports are used up. Both
  * fail the test with that message rather than passing on nothing.
  *
@@ -35,6 +36,9 @@ interface ManifestEntry { kind?: string; path?: string; volume?: number; size?: 
 interface Manifest {
     exportId?: string;
     level?: string;
+    subject?: { type?: string; id?: string; externalId?: string };
+    completenessVerified?: boolean;
+    walkProbe?: { result?: string };
     contextsExported?: string[];
     complete?: boolean;
     incompleteReasons?: string[];
@@ -191,6 +195,105 @@ describe('data export', () => {
             expect(payload.secret).toBe('[redacted]');   // masked, not dropped
         }
     }, EXPORT_DONE_TIMEOUT_MS + 300_000);
+
+    (SKIP_SLOW ? test.skip : test)('a subject export holds the person\'s own and shared rows, and no one else\'s', async () => {
+        const ctxId = ('exportsubj' + uniqueTag()).slice(0, 31);
+        contextsToRemove.push(ctxId);
+        await client.auth.createAppContext({ body: { contextId: ctxId, name: 'data-export spec (subject)' } });
+        const subject = await client.identity.createUser({ body: { externalId: 'export-subject-' + uniqueTag() } });
+        const org = await client.identity.createEntity({ namespace: 'org', body: {
+            externalId: 'export-org-' + uniqueTag(), name: 'Export Spec Org',
+        } });
+        // two clauses: the sole row (userId only) and the shared row (userId + scope:org)
+        await client.auth.createAccessProfile({ contextId: ctxId, body: {
+            principalId: `usr_${subject.id}`,
+            scopes: [
+                { allowed_actions: ['records:c', 'records:r', 'schemas:r'],
+                    data_scope: { userId: [subject.id!] } as unknown as Record<string, Record<string, unknown>> },
+                { allowed_actions: ['records:c'],
+                    data_scope: { userId: [subject.id!], 'scope:org': [org.id!] } as unknown as Record<string, Record<string, unknown>> },
+            ],
+        } });
+        const minted = await client.auth.createScopedKey({
+            keyName: 'export-subject-' + uniqueTag(), tenantId: process.env.VECTROS_LIVE_TENANT_ID!, contextId: ctxId, userId: subject.id!,
+        });
+        const subjectApi = getScopedClient(minted.rawKey!);
+        const bootstrap = (await client.auth.mintToken({
+            contextId: ctxId, scope: { allowedActions: ['schemas:c', 'schemas:r', 'records:c', 'records:r'] },
+        })) as MintedToken;
+        const ownerlessApi = getScopedClient(bootstrap.token);
+        const recordType = `smoke_export_subj_${uniqueTag()}`;
+        const schema = await ownerlessApi.schemas.createSchema({ body: {
+            typeName: recordType, displayName: 'Subject Export Probe', indexMode: 'NONE', allowedSurfaces: ['record'],
+            fields: [{ fieldId: 'note', fieldType: 'string', required: false }],
+        } });
+        const sole = await subjectApi.records.createRecord({ body: { typeName: recordType, schemaId: schema.id!, payload: { note: 'sole' } } });
+        const shared = await subjectApi.records.createRecord({ body: {
+            typeName: recordType, schemaId: schema.id!, payload: { note: 'shared with org' }, scopes: [`org:${org.id}`],
+        } });
+        // a row of nobody in the same context: must not be in the person's export
+        const notTheirs = await ownerlessApi.records.createRecord({ body: {
+            typeName: recordType, schemaId: schema.id!, payload: { note: 'not the subject\'s' },
+        } });
+
+        try {
+            let submitted: ExportResponse;
+            try {
+                submitted = (await client.compliance.createExport({
+                    scope: 'subject', subjectType: 'user', externalId: subject.externalId!, contextScope: [ctxId],
+                })) as ExportResponse;
+            } catch (e) {
+                const err = e as { statusCode?: number; body?: { errorCode?: string } };
+                if (err.statusCode === 409 || err.statusCode === 429) {
+                    throw new Error(`the export was refused with ${err.statusCode} ${err.body?.errorCode ?? ''}: another export of this `
+                        + 'person is running, or the plan\'s subject exports for the day are used up. Re-run later; this is not a pass.');
+                }
+                throw e;
+            }
+            const done = await pollExportUntilDone(submitted.exportJobId!);
+            expect(done.failureReason).toBeUndefined();
+            expect(done.status).toBe('completed');
+
+            const manifest = JSON.parse((await download(done.downloadUrl!)).toString('utf8')) as Manifest;
+            expect(manifest.level).toBe('subject');
+            expect(manifest.subject?.type).toBe('user');
+            expect(manifest.subject?.id).toBe(subject.id);
+            expect(manifest.complete).toBe(true);
+            expect(manifest.completenessVerified).toBe(false);   // the independent check covers whole contexts, not one person
+            expect(manifest.walkProbe?.result).toBe('not_applicable');
+
+            const rows: Array<Record<string, unknown>> = [];
+            const identity: Array<Record<string, unknown>> = [];
+            for (const vol of done.volumes ?? []) {
+                const files = readTar(await download(vol.downloadUrl!));
+                for (const e of (manifest.entries ?? []).filter((x) => x.volume === vol.number && x.kind !== 'file')) {
+                    const target = e.source === 'records' ? rows : e.source === 'identity' ? identity : null;
+                    if (!target) continue;
+                    for (const line of gunzipSync(files.get(e.path!)!).toString('utf8').split('\n')) {
+                        if (line.trim()) target.push(JSON.parse(line));
+                    }
+                }
+            }
+            expect(rows.map((r) => r.id).sort()).toEqual([sole.id, shared.id].sort());
+            expect(rows.map((r) => r.id)).not.toContain(notTheirs.id);
+            expect(identity.map((r) => r.id)).toEqual([subject.id]);
+        } finally {
+            await tryCleanup('sole record', () => client.records.deleteRecord({ id: sole.id! }));
+            await tryCleanup('shared record', () => client.records.deleteRecord({ id: shared.id! }));
+            await tryCleanup('ownerless record', () => client.records.deleteRecord({ id: notTheirs.id! }));
+            await tryCleanup('schema', () => client.schemas.deleteSchema({ id: schema.id! }));
+            await tryCleanup('subject user', () => client.identity.deleteUser({ id: subject.id! }));
+            await tryCleanup('org entity', () => client.identity.deleteEntity({ namespace: 'org', id: org.id! }));
+            if (minted.keyId) await tryCleanup('subject key', () => client.auth.revokeScopedKey({ keyId: minted.keyId! }));
+            await tryCleanup('access profile', () =>
+                client.auth.deleteAccessProfile({ contextId: ctxId, principalId: `usr_${subject.id}` }));
+        }
+    }, EXPORT_DONE_TIMEOUT_MS + 300_000);
+
+    test('a subject export of an unknown person is refused', async () => {
+        await expect(client.compliance.createExport({ scope: 'subject', subjectType: 'user', externalId: 'nobody-' + uniqueTag() }))
+            .rejects.toMatchObject({ statusCode: 400 });
+    });
 
     test('a request for version history is refused', async () => {
         await expect(client.compliance.createExport({ scope: 'tenant', includeAuditHistory: true }))

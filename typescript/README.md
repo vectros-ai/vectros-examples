@@ -63,6 +63,7 @@ Every spec in `tests/` is listed here. They run independently — read one on it
 | `documents-hostile-file` | A zip bomb ends `SKIPPED` with `extraction.outcome: UNREADABLE`, while the files uploaded beside it are indexed. |
 | `public-media-profile` | A `fileProfile: PUBLIC_MEDIA` document type, the refusals it adds, and an upload bound to its declared `size` and type. |
 | `external-id-collision` | An `externalId` can no longer be moved onto a slot another document or entity already holds. |
+| `upload-price` | The upload price and its refusals: a file whose text is read is charged by size (100 milli-credits up to 1,000,000 bytes, 20 more for each further million or part of one), an image is stored for a flat 100 milli-credits, and an upload over 51,000,000 bytes that declares a document format or leaves its type unknown is refused before any bytes are sent. It checks exact upload counts and charges, so it fails if anything else uploads files to the same account while it runs. |
 
 **Search & inference**
 
@@ -78,6 +79,7 @@ Every spec in `tests/` is listed here. They run independently — read one on it
 | `provider-alias` | A `providerAlias` the tenant has not configured is refused with a `403` that names the alias, on chat, RAG and document ask. |
 | `models` | The current model catalog, the retired aliases it no longer lists, plan gating and per-region pricing. |
 | `search-created-before-edit` | `createdBefore` filters on when content was created, not when it was last indexed: a record created before the bound and edited more than a minute after it is still returned by a keyword search. |
+| `search-stemming` | A keyword search also matches other forms of a word: an `AND` search for `invoice` finds a record that says `invoicing`, the same search with `stemming: false` does not, and a `PHRASE` search matches the stemmed words in order. |
 
 **Scripts & triggers**
 
@@ -130,7 +132,8 @@ Every spec in `tests/` is listed here. They run independently — read one on it
 | `billing-exact` | Exact per-operation billing, pinned as before/after deltas rather than as directional assertions. Set `SMOKE_SHARED_TENANT=1` when other people use the tenant: the record cell then allows up to five attempts and passes only when one attempt reads the exact amounts. |
 | `delete-fee-race` | Two concurrent deletes of the same user are billed once, not twice. It reads a tenant-wide counter, so run it when nothing else writes to the tenant. |
 | `logs` | `GET /v1/admin/logs` — the API call log, its filters, and the delegation chain on delegate-minted traffic. |
-| `erasure-requests` | `POST`/`GET /v1/erasure-requests`: submit, poll to completion, and check the certificate's own claims, including a partial `contextScope` that keeps the identity (`identityRetained`) and the `purge` rule for subject types. |
+| `erasure-requests` | `POST`/`GET /v1/erasure-requests`: submit, poll to completion, and check the certificate's own claims, including a partial `contextScope` that keeps the identity (`identityRetained`) and the `purge` rule for subject types, and that the deletion certificate's fingerprint recomputes from the response. |
+| `data-export` | `POST`/`GET /v1/admin/export`: a context export polled to `completed`, its manifest and first volume downloaded through the returned links and checked (record count, volume size, each entry's SHA-256, a sensitive field masked), and a subject export of one person that holds their own and their shared rows and no one else's. Needs your root API key; slow, so `SMOKE_SKIP_SLOW=true` skips it. |
 | `self-erasure` | `/v1/me/erasure`: the refusals that come before an end user's own deletion, including `SELF_ERASURE_NOT_ENABLED` for a context that has not turned the feature on. |
 | `negative-paths` / `error-contract` | The error contract — asserting error *bodies*, not just status codes. |
 | `cors-preflight` | The browser preflight contract: the headers a browser-hosted SDK caller needs permitted in order to read an API error at all. |
@@ -150,10 +153,10 @@ behaviour without `VECTROS_LIVE_TENANT_ID` is described below):
 - `VECTROS_LIVE_TENANT_ID` — your tenant id. Needed by every example that mints a
   scoped key against a specific context: `cross-context-isolation`, `app-contexts`,
   `access-profiles`, `capabilities`, `token-assume`, `erasure-requests`, `invite-validation`,
-  `identity`, `logs` and `deleted-user-context-refusal`. Three of those skip the tests that need it — `cross-context-isolation`, `app-contexts` and
-  `token-assume`; **the other seven fail**, so set it before running the full suite.
+  `identity`, `logs`, `deleted-user-context-refusal` and `data-export`. Three of those skip the tests that need it — `cross-context-isolation`, `app-contexts` and
+  `token-assume`; **the other eight fail**, so set it before running the full suite.
 
-Set `SMOKE_SKIP_SLOW=true` to skip the slow specs (multi-minute waits in `app-contexts`, `erasure-requests`, `issuers-token-exchange` and `trigger-firing`).
+Set `SMOKE_SKIP_SLOW=true` to skip the slow specs (multi-minute waits in `app-contexts`, `erasure-requests`, `issuers-token-exchange`, `trigger-firing` and `data-export`).
 
 ## Cleanup
 

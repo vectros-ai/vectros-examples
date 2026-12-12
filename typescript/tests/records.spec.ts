@@ -1,6 +1,7 @@
 /**
  * records.spec.ts — Schema definition, record lifecycle, all three search modes,
- * lookup fields, metadata + ownership filtering, version history, tombstone,
+ * lookup fields, metadata + ownership filtering, version history (with a
+ * sensitive field's values redacted in it), tombstone,
  * and scoped-token identity auto-assign.
  *
  * Records are the structured-data half of the Vectros content model (paired
@@ -20,6 +21,10 @@ interface RecordVersion {
     previousContent?: string;
     changedBy?: string;
     changeReason?: string;
+    changedFields?: {
+        fields?: string[];
+        details?: Record<string, { sourceVal?: unknown; targetVal?: unknown }>;
+    };
 }
 
 describe('records', () => {
@@ -45,6 +50,8 @@ describe('records', () => {
                 { fieldId: 'department', fieldType: 'string', required: false, filterable: true },
                 { fieldId: 'conditions', fieldType: 'array', required: false, filterable: true },
                 { fieldId: 'email', fieldType: 'string', required: true, searchable: false },
+                // Read by the version-history test: a sensitive value never appears in history.
+                { fieldId: 'secret', fieldType: 'string', required: false, sensitive: true },
             ],
             lookupFields: [{ fieldName: 'email', unique: true }],
             capabilities: { auditHistory: true },
@@ -306,8 +313,13 @@ describe('records', () => {
         expect(results.nextCursor).toBeNull();
     });
 
-    test('update record → version history includes both versions', async () => {
-        // Create a record, update its notes, then read version history.
+    test('update record → version history includes both versions, with sensitive values redacted', async () => {
+        // Create a record, update its notes and its sensitive field, then read version history.
+        // A sensitive payload value is redacted when the history entry is written, so neither
+        // marker below may appear anywhere in the versions response, even for a key that is
+        // allowed to see sensitive values in a record read.
+        const secretBefore = `secret-before-${uniqueTag()}`;
+        const secretAfter = `secret-after-${uniqueTag()}`;
         const rec = await client.records.createRecord({ body: {
             typeName: recordType,
             schemaId,
@@ -316,6 +328,7 @@ describe('records', () => {
                 notes: 'original note',
                 department: 'general',
                 email: `${uniqueTag()}@test.com`,
+                secret: secretBefore,
             },
             userId,
             scopes: [`org:${orgEntityId}`],
@@ -336,6 +349,7 @@ describe('records', () => {
                     notes: 'updated note',
                     department: 'general',
                     email: recPayload?.email,
+                    secret: secretAfter,
                 },
                 userId,
                 scopes: [`org:${orgEntityId}`],
@@ -347,6 +361,7 @@ describe('records', () => {
         // deadline is generous headroom that still fails fast on regression.
         let deadline = Date.now() + 30_000;
         let list: RecordVersion[] = [];
+        let rawVersions = '';
         while (Date.now() < deadline) {
             // getRecordVersions returns the { data, nextCursor } page envelope;
             // unwrap .data to the version rows.
@@ -356,6 +371,7 @@ describe('records', () => {
             const page = await withRateLimitRetry(() => client.records.getRecordVersions({ id: rec.id! }),
                 (waitedMs) => { deadline += waitedMs; });
             list = (page.data ?? []) as unknown as RecordVersion[];
+            rawVersions = JSON.stringify(page);
             if (list.length >= 2) break;
             await sleep(2_000);
         }
@@ -374,15 +390,31 @@ describe('records', () => {
         const updateVersion = list.find((v) => v.changeType === 'UPDATE');
         expect(updateVersion).toBeDefined();
         expect(updateVersion!.previousContent).toBeTruthy();
-        const previousState = JSON.parse(updateVersion!.previousContent!) as { payload?: { notes?: string } };
+        const previousState = JSON.parse(updateVersion!.previousContent!) as { payload?: { notes?: string; secret?: string } };
         expect(previousState.payload?.notes).toBe('original note');
+
+        // The sensitive field: its key survives (the history still shows it changed), its value does not.
+        expect(previousState.payload?.secret).toBe('[redacted]');
+        const payloadDiff = updateVersion!.changedFields?.details?.payload;
+        expect(payloadDiff).toBeDefined();
+        const diffBefore = payloadDiff!.sourceVal as { notes?: string; secret?: string } | undefined;
+        const diffAfter = payloadDiff!.targetVal as { notes?: string; secret?: string } | undefined;
+        expect(diffBefore?.notes).toBe('original note');
+        expect(diffAfter?.notes).toBe('updated note');
+        expect(diffBefore?.secret).toBe('[redacted]');
+        expect(diffAfter?.secret).toBe('[redacted]');
+        expect(rawVersions).not.toContain(secretBefore);
+        expect(rawVersions).not.toContain(secretAfter);
 
         // Confirm the live record holds the updated state. Record payload is
         // caller-defined free-form JSON, so the SDK types it as
         // Record<string, unknown> — narrow at the use site.
         const liveRecord = await client.records.getRecord({ id: rec.id! });
-        const livePayload = liveRecord.payload as { notes?: string } | undefined;
+        const livePayload = liveRecord.payload as { notes?: string; secret?: string } | undefined;
         expect(livePayload?.notes).toBe('updated note');
+        // This suite's key may see sensitive values in a record read, so the history's [redacted] above is the
+        // write-time redaction, not a mask applied to a key that cannot see them.
+        expect(livePayload?.secret).toBe(secretAfter);
     });
 
     test('list records with userId and org scope filters', async () => {

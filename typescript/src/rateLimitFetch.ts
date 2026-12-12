@@ -21,26 +21,27 @@
  * EVERY wait paid here, not just ones where all attempts are exhausted and
  * the 429 escapes upward — see `withRateLimitListener`.
  */
+import { AsyncLocalStorage } from 'async_hooks';
+
 const MAX_RATE_LIMIT_ATTEMPTS = 3;
 
-let activeListener: ((waitedMs: number) => void) | null = null;
+/**
+ * The listener of the operation a fetch belongs to. It is carried by the async context, not held in a
+ * module-level variable, so operations that run at the same time (`test.concurrent`) each get their own:
+ * a wait is reported to the operation that paid it, never to one that happens to be running beside it.
+ */
+const listenerContext = new AsyncLocalStorage<(waitedMs: number) => void>();
 
 /**
  * Runs `fn`, with `listener` receiving every rate-limit wait `rateLimitAwareFetch`
  * pays during its execution — including ones resolved internally within the
  * attempt cap above, which are otherwise invisible to a caller managing its
- * own deadline. Test-only, single listener at a time (this suite runs its
- * specs sequentially) — don't call two listener-wrapped operations
- * concurrently from the same process.
+ * own deadline. Safe to call concurrently: each call's listener sees only the
+ * waits of fetches made from within its own `fn`. When calls nest, the
+ * innermost listener receives the wait.
  */
 export async function withRateLimitListener<T>(listener: (waitedMs: number) => void, fn: () => Promise<T>): Promise<T> {
-    const previous = activeListener;
-    activeListener = listener;
-    try {
-        return await fn();
-    } finally {
-        activeListener = previous;
-    }
+    return listenerContext.run(listener, fn);
 }
 
 // Typed via `typeof fetch` rather than spelling out `RequestInfo`/`RequestInit`
@@ -64,7 +65,7 @@ export const rateLimitAwareFetch: typeof fetch = async (input, init) => {
             `[rate-limit] 429 from ${url} (attempt ${attempt}/${MAX_RATE_LIMIT_ATTEMPTS}) — ` +
             `waiting ${waitMs}ms per Retry-After before retrying`
         );
-        activeListener?.(waitMs);
+        listenerContext.getStore()?.(waitMs);
         await new Promise((resolve) => setTimeout(resolve, waitMs));
     }
 };

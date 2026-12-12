@@ -25,13 +25,39 @@
  * status. That is a bug class distinct from the convergence behaviour below —
  * "convergence is slow, not broken" does not excuse an ignored scope.
  *
- * CONVERGENCE IS SLOW, NOT BROKEN. This is an asynchronous job; it takes roughly 9-10
- * minutes to reach a terminal status even for this test's minimal two-record shape.
- * `ERASURE_DONE_TIMEOUT_MS` below is set well above that. `SMOKE_SKIP_SLOW=true`
+ * CONVERGENCE IS SLOW, NOT BROKEN. This is an asynchronous job; it takes roughly 22-25
+ * minutes to reach a terminal status even for this test's minimal two-record shape,
+ * because it erases audit history written moments before (see
+ * `AUDIT_ERASE_WRITER_WINDOW_MS`). `ERASURE_DONE_TIMEOUT_MS` below is set above that. `SMOKE_SKIP_SLOW=true`
  * (see `SKIP_SLOW` below) skips this test for a faster local iteration loop.
  */
+import { createHash } from 'crypto';
 import { client, getScopedClient } from '../src/client';
-import { uniqueTag, tryCleanup, sleep, SKIP_SLOW, withRateLimitRetry } from '../src/helpers';
+import { rateLimitAwareFetch } from '../src/rateLimitFetch';
+import { uniqueTag, tryCleanup, sleep, SKIP_SLOW, withRateLimitRetry, AUDIT_ERASE_WRITER_WINDOW_MS } from '../src/helpers';
+
+/**
+ * The canonical JSON of RFC 8785 for the values a deletion certificate holds (strings, integers, booleans, objects, arrays):
+ * members sorted by key as UTF-16 code units at every level, no whitespace, strings escaped as JSON.stringify escapes them.
+ */
+function canonicalJson(v: unknown): string {
+    if (Array.isArray(v)) return `[${v.map(canonicalJson).join(',')}]`;
+    if (v !== null && typeof v === 'object') {
+        const o = v as Record<string, unknown>;
+        return `{${Object.keys(o).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(o[k])}`).join(',')}}`;
+    }
+    return JSON.stringify(v);
+}
+
+/** Reads an erasure request as the API sends it (not through the SDK's types), so the certificate is the copy a client holds. */
+async function rawErasureRequest(requestId: string): Promise<{ deletionCertificate?: Record<string, unknown> }> {
+    const base = (process.env.VECTROS_API_BASE_URL ?? '').replace(/\/+$/, '');
+    const resp = await rateLimitAwareFetch(`${base}/v1/erasure-requests/${encodeURIComponent(requestId)}`, {
+        headers: { Authorization: `Bearer ${process.env.VECTROS_API_KEY}` },
+    });
+    expect(resp.status).toBe(200);
+    return resp.json() as Promise<{ deletionCertificate?: Record<string, unknown> }>;
+}
 
 interface MintedToken { token: string; expiresAt: number; }
 interface ErasureResponse {
@@ -46,11 +72,14 @@ interface ErasureResponse {
     };
 }
 
-/** Budget for the erasure job to reach a terminal status. Convergence takes
- *  roughly 9-10 minutes for this shape (one solely-owned + one co-owned record,
- *  one context); the budget is a healthy multiple of that, so a run landing at
- *  the slow end still has real headroom. */
-const ERASURE_DONE_TIMEOUT_MS = 1_200_000;
+/** Budget for the erasure job to reach a terminal status, for this shape (one
+ *  solely-owned + one co-owned record, one context). Measured on staging: the
+ *  sweep takes about 10-12 minutes, and releasing the request then waits for
+ *  the audit history written moments before to be confirmed erased, which takes
+ *  the whole audit-erase writer window; 22-25 minutes in all. The budget is the
+ *  sweep's 12 minutes, the window, and 7 minutes of headroom. */
+const ERASURE_SWEEP_MS = 12 * 60_000;
+const ERASURE_DONE_TIMEOUT_MS = ERASURE_SWEEP_MS + AUDIT_ERASE_WRITER_WINDOW_MS + 7 * 60_000;
 
 async function pollErasureUntilDone(requestId: string): Promise<ErasureResponse> {
     let deadline = Date.now() + ERASURE_DONE_TIMEOUT_MS;
@@ -77,11 +106,20 @@ describe('erasure requests', () => {
         }
     });
 
-    // SLOW — real convergence takes roughly 9-10 minutes; see the file
+    // SLOW — real convergence takes roughly 22-25 minutes; see the file
     // header. Gated per-test (not per-describe) so SKIP_SLOW doesn't also
     // drop the fast 403-refusal test below — mirrors app-contexts.spec.ts's
     // own per-test SLOW gate.
-    (SKIP_SLOW ? test.skip : test)('submits, converges to completed, and the certificate\'s claims match the actual post-erasure state', async () => {
+    //
+    // The three slow erasures in this file run CONCURRENTLY (`test.concurrent`): each is mostly waiting, and
+    // run one after another they would take over an hour. They are independent by construction. Each creates its
+    // own fresh subject (this test a user, the purge tests an org entity and an entity of a namespace registered
+    // for that test alone), and each request's `contextScope` names only contexts that test created. A request
+    // affects only its own subject and only the contexts it names: the write refusal and the credential refusal
+    // during an erasure apply to the contexts the request covers, and a second request is superseded only when it
+    // names the SAME subject. No test reads or writes another's subject or contexts, so neither can see the other's
+    // erasure. Each keeps its own budget and its own assertions, and Jest reports each one separately.
+    (SKIP_SLOW ? test.skip : test.concurrent)('submits, converges to completed, and the certificate\'s claims match the actual post-erasure state', async () => {
         const ctxId = ('erase' + uniqueTag()).slice(0, 31);
         contextsToRemove.push(ctxId);
         await client.auth.createAppContext({ body: { contextId: ctxId, name: 'erasure-requests spec' } });
@@ -184,6 +222,14 @@ describe('erasure requests', () => {
             // (our co-owned record) and reported, not silently ignored.
             expect(done.certificate?.sharedRowsSkipped ?? 0).toBeGreaterThanOrEqual(1);
 
+            // API 0.53.0 or later: a completed request carries its deletion certificate, and its fingerprint is the SHA-256 of the
+            // certificate's canonical JSON without the `fingerprint` member, so a client can recompute it from its own copy.
+            const { deletionCertificate: deletion } = await rawErasureRequest(requestId!);
+            expect(deletion).toMatchObject({ kind: 'subject_erasure', requestId, fingerprintAlgorithm: 'SHA-256' });
+            const { fingerprint, ...rest } = deletion!;
+            expect(fingerprint).toMatch(/^[0-9a-f]{64}$/);
+            expect(createHash('sha256').update(canonicalJson(rest), 'utf8').digest('hex')).toBe(fingerprint);
+
             // Verify the certificate's claims against ACTUAL state, not just its
             // own say-so: the solely-owned record is really gone...
             await expect(client.records.getRecord({ id: solelyOwned.id! }))
@@ -271,40 +317,54 @@ describe('erasure requests', () => {
         });
 
         // The positive half: `purge` is ACCEPTED for an org and for an entity of a namespace registered here (entity-backed),
-        // not only for a user. Each subject is fresh and owns nothing, and the request names one fresh context, so the sweep
-        // is small; the subject's identity is kept (a partial request), and removed below.
-        test('purge is accepted for an org and for an entity-backed namespace, and completes', async () => {
+        // not only for a user. Each case is its own concurrent test (see the note on the first slow test): a fresh subject
+        // that owns nothing, and a request naming one fresh context of that test's own, so the sweep is small; the subject's
+        // identity is kept (a partial request), and removed below.
+        const purgeCompletes = async (kind: 'org' | 'entity-backed') => {
             const ctxId = ('erasepurge' + uniqueTag()).slice(0, 31);
             contextsToRemove.push(ctxId);
-            await client.auth.createAppContext({ body: { contextId: ctxId, name: 'erasure-requests spec (purge)' } });
-            const namespace = ('erasens' + uniqueTag()).toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 32);
-            await client.identity.registerNamespace({ body: {
-                namespace, specificityRank: 10_000 + Math.floor(Math.random() * 900_000), entityBacked: true,
-            } });
-            const org = await client.identity.createEntity({ namespace: 'org', body: {
-                externalId: 'erasure-purge-org-' + uniqueTag(), name: 'Erasure Purge Org',
-            } });
-            const custom = await client.identity.createEntity({ namespace, body: {
-                externalId: 'erasure-purge-' + uniqueTag(), name: 'Erasure Purge Entity',
-            } });
+            await client.auth.createAppContext({ body: { contextId: ctxId, name: `erasure-requests spec (purge, ${kind})` } });
+            let namespace = 'org';
+            if (kind === 'entity-backed') {
+                namespace = ('erasens' + uniqueTag()).toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 32);
+                await client.identity.registerNamespace({ body: {
+                    namespace, specificityRank: 10_000 + Math.floor(Math.random() * 900_000), entityBacked: true,
+                } });
+            }
+            let entityId: string | undefined;
             try {
-                for (const [subjectType, subjectId] of [['org', org.id!], [namespace, custom.id!]]) {
-                    const submitted = (await client.compliance.createErasureRequest({
-                        subjectType, subjectId, contextScope: [ctxId], auditDisposition: 'purge',
-                    })) as ErasureResponse;
-                    expect(submitted.status).toBe('accepted');
-                    expect(submitted.requestId).toBeTruthy();
-                    const done = await pollErasureUntilDone(submitted.requestId!);
-                    expect(done.status).toBe('completed');
-                    expect(done.certificate?.identityRetained).toBe(true);
-                }
+                const entity = await client.identity.createEntity({ namespace, body: {
+                    externalId: `erasure-purge-${kind}-` + uniqueTag(), name: `Erasure Purge ${kind}`,
+                } });
+                entityId = entity.id!;
+                const submitted = (await client.compliance.createErasureRequest({
+                    subjectType: namespace, subjectId: entityId, contextScope: [ctxId], auditDisposition: 'purge',
+                })) as ErasureResponse;
+                expect(submitted.status).toBe('accepted');
+                expect(submitted.requestId).toBeTruthy();
+                const done = await pollErasureUntilDone(submitted.requestId!);
+                expect(done.status).toBe('completed');
+                expect(done.certificate?.identityRetained).toBe(true);
             } finally {
-                await tryCleanup('org entity', () => client.identity.deleteEntity({ namespace: 'org', id: org.id! }));
-                await tryCleanup('custom entity', () => client.identity.deleteEntity({ namespace, id: custom.id! }));
-                await tryCleanup('namespace', () => client.identity.deleteNamespace({ namespace }));
+                if (entityId) {
+                    const id = entityId;
+                    await tryCleanup(`${kind} entity`, () => client.identity.deleteEntity({ namespace, id }));
+                }
+                if (kind === 'entity-backed') {
+                    await tryCleanup('namespace', () => client.identity.deleteNamespace({ namespace }));
+                }
                 await tryCleanup('context', () => client.auth.deleteAppContext({ contextId: ctxId, confirm: ctxId }));
             }
-        }, 2 * ERASURE_DONE_TIMEOUT_MS + 60_000);
+        };
+
+        // SLOW like the first test above, so gated the same way.
+        (SKIP_SLOW ? test.skip : test.concurrent)('purge is accepted for an org, and completes', async () => {
+            await purgeCompletes('org');
+        }, ERASURE_DONE_TIMEOUT_MS + 60_000);
+
+        (SKIP_SLOW ? test.skip : test.concurrent)('purge is accepted for an entity-backed namespace, and completes', async () => {
+            await purgeCompletes('entity-backed');
+        }, ERASURE_DONE_TIMEOUT_MS + 60_000);
     });
 });
 

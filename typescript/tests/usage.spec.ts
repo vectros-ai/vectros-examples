@@ -62,6 +62,17 @@ interface UsageReport {
     };
 }
 
+interface StorageLine { bytes: number; estimatedCredits: number; estimatedCreditsMilli: number }
+
+/** A storage line: whole, non-negative numbers of bytes and of (milli-)credits. */
+function expectStorageLine(line: StorageLine | undefined): void {
+    expect(line).toBeDefined();
+    for (const v of [line!.bytes, line!.estimatedCredits, line!.estimatedCreditsMilli]) {
+        expect(Number.isInteger(v)).toBe(true);
+        expect(v).toBeGreaterThanOrEqual(0);
+    }
+}
+
 interface MintedToken {
     token: string;
     expiresAt: number;
@@ -102,6 +113,23 @@ describe('usage', () => {
         expect(usage.search.queries.hybrid.count).toBeGreaterThanOrEqual(0);
         expect(usage.tenants.live.id).toBeTruthy();
         expect(usage.tenants.test.id).toBeTruthy();
+    });
+
+    test('version history has its own storage section, and the search index reports its vectors', async () => {
+        // API 0.53.0 or later: version history is reported in `history` (on the account, each environment and each context) on two
+        // storage lines, and `records.auditStorageBytes` is gone. Each storage line is bytes plus the month's estimate.
+        const usage = (await client.auth.getUsage()) as unknown as {
+            history?: Record<string, StorageLine>;
+            records?: Record<string, unknown>;
+            search?: { indexStorageBytes?: Record<string, StorageLine> };
+            tenants: { live: { history?: Record<string, StorageLine> } };
+        };
+        for (const line of ['primaryStorageBytes', 'secondaryStorageBytes']) {
+            expectStorageLine(usage.history?.[line]);
+            expectStorageLine(usage.tenants.live.history?.[line]);
+        }
+        expect(usage.records ?? {}).not.toHaveProperty('auditStorageBytes');
+        expectStorageLine(usage.search?.indexStorageBytes?.vectors);
     });
 
     test('credits report where requests stop, the included credits and the overage', async () => {

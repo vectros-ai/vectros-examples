@@ -5,6 +5,47 @@ adheres to [Semantic Versioning](https://semver.org). The version below is the
 release version of this examples collection; each language example pins a
 published Vectros SDK independently.
 
+## 0.23.0 — 2026-12-11
+
+### Added
+
+- **`public-instant-filters`:** exclusion filters on a public search: `filter.startsAt.ne` and `filter.startsAt.nin` keep every other
+  record and the records that have no `startsAt` at all, with the same answer in `text`, `semantic` and `hybrid` search; an exclusion
+  on an array field is refused.
+- **`public-instant-filters`:** bounds that leave their own value out (`filter.startsAt.gt`, `filter.startsAt.lt`) and a range with
+  `filter.startsAt.ne` on the same field, in every mode; a range on a `string` field (`filter.code.from`, `filter.code.lt`) in `text`
+  search, compared by code point, and refused in `semantic` and `hybrid` search; exclusive bounds on a `number` (`seq`) and a `date`
+  (`day`) field in every mode; a set of 25 values; the refusal of a sixth ranged field, of `.from` beside `.gt`, of an empty exclusive
+  range, of more than 100 filter values and of a `q` of 33 words; and a `q` of 512 characters.
+  The empty exclusive range on the `number` field has equal bounds (`filter.seq.gt=3`, `filter.seq.lt=3`): a `number` field holds
+  fractions too, so `gt` 3 and `lt` 4 still leaves room for 3.5.
+- **`erasure-requests`:** a completed request carries its deletion certificate (`kind`, `requestId`, `fingerprintAlgorithm`
+  `SHA-256`), and the example recomputes its `fingerprint` from the response as sent: the SHA-256 of the certificate's canonical
+  JSON (RFC 8785) without the `fingerprint` member.
+- **`access-profiles`:** a role read reports `scopeSize`; a role of one small clause is far under every limit (`limitBytes` 5,632,
+  `clauseLimit` 300, `overLimit` false).
+- **`usage`:** version history has its own `history` section, on the account and on each environment, with `primaryStorageBytes`
+  and `secondaryStorageBytes`; `records.auditStorageBytes` is gone; and the search index reports its vectors on
+  `search.indexStorageBytes.vectors`. Each storage line is whole, non-negative bytes and credits.
+
+### Changed
+
+- **The examples target SDK 0.53.0** (`^0.53.0`, `vectros>=0.53.0,<0.54.0`, Java `0.53.0`).
+- **`billing-exact`:** a record write is 21 milli-credits (20, plus 1 for its one index), and the reconciliation sums only the
+  breakdown lines that are charges: `storageEstimateMilli` is an estimate, not part of `credits.usedMilli`, and is left out.
+- **`app-contexts` and `erasure-requests`:** a deletion of freshly written data completes only once that data's audit history is
+  confirmed erased, which takes about 16 minutes, so the context delete waits up to 22 minutes and an erasure up to 35. The three
+  erasures in `erasure-requests` run at the same time, each with its own subject and contexts.
+- **`records`:** the version-history example also shows that a field the schema marks `sensitive` never appears in history: after
+  its value changes, the `UPDATE` entry shows `[redacted]` for it in `previousContent` and on both sides of the payload diff in
+  `changedFields`, and neither value appears anywhere in the versions response.
+- **`mcp`:** the examples require `@modelcontextprotocol/sdk` 1.32.0 or later (was `^1.0.0`). Earlier SDK releases carry
+  security advisories that 1.32.0 fixes.
+- **TypeScript README:** the spec table lists `upload-price`, `search-stemming` and `data-export`; `data-export` is listed among the
+  examples that need `VECTROS_LIVE_TENANT_ID` and among the slow specs that `SMOKE_SKIP_SLOW=true` skips.
+- **Rate-limit helper:** a wait paid for a 429 is reported to the operation that paid it, so examples that run at the same
+  time each extend only their own deadline.
+
 ## 0.22.0 — 2026-12-06
 
 ### Added

@@ -13,10 +13,10 @@
  *   - schema indexMode NONE → no search-indexing charges, no async indexing activity
  *   - no ownership ids, no lookup fields, externalId set → exactly one billable index
  *   - payload well under the 2 KB inline base, no folder → no size surcharge
- *   → create fee = write base (5) + 1 index (1) = 6 milli-credits, and a delete bills the same
+ *   → create fee = write base (20) + 1 index (1) = 21 milli-credits, and a delete bills the same
  *     write fee for the same record shape ("writes and deletes cost the same").
  *
- * Known benign skews (each self-identifies as a delta ≠ 6 and re-runs clean): periodic
+ * Known benign skews (each self-identifies as a delta ≠ 21 and re-runs clean): periodic
  * storage billing landing mid-spec — vanishingly rare; and this spec's own getUsage() reads,
  * which are metered past the plan's free read allowance — unreachable at smoke volume.
  * usedMilli reads are eventually consistent; a read-after-write race is a rerunnable flake.
@@ -24,10 +24,10 @@
  * The isolation above covers only a run that has the tenant to itself. It does not cover a second run, or another person's,
  * against the same tenant at the same time: their writes land on the same counter and inflate a
  * delta. So the record cell is STRICT by default: one attempt, and both the create and the delete
- * must read exactly 6, which is what a run sees when nothing else writes to the tenant.
+ * must read exactly 21, which is what a run sees when nothing else writes to the tenant.
  *
  * Set SMOKE_SHARED_TENANT=1 when other people are using the tenant. The cell then retries with a
- * fresh record, up to five times, and passes only when ONE attempt reads exactly 6 for BOTH the
+ * fresh record, up to five times, and passes only when ONE attempt reads exactly 21 for BOTH the
  * create and the delete; the failure message prints every attempt. Extra traffic only ever adds to
  * a delta, and the counter's reads are eventually consistent, so a delta can also read low: that is
  * why a retry is needed at all. It is also why a pass is evidence and not proof: one operation can
@@ -63,10 +63,12 @@ describe('exact per-operation billing', () => {
         await tryCleanup('delete schema', () => client.schemas.deleteSchema({ id: schemaId }));
     });
 
-    test('record create and delete each charge exactly base(5) + one index(1) = 6 milli-credits', async () => {
-        // Strict unless SMOKE_SHARED_TENANT=1 (see the header): one attempt, create and delete both exactly 6.
+    test('record create and delete each charge exactly base(20) + one index(1) = 21 milli-credits', async () => {
+        // Strict unless SMOKE_SHARED_TENANT=1 (see the header): one attempt, create and delete both exactly 21.
         // With the opt-in, retry with a fresh record and accept an attempt only when ITS create and ITS
-        // delete both read 6; deltas from different attempts are never mixed.
+        // delete both read 21; deltas from different attempts are never mixed.
+        // A record write is 20 milli-credits (20 credits per 1,000 writes), plus 1 for its one index.
+        const EXPECTED_MILLI = 20 + 1;
         const SHARED_TENANT = process.env.SMOKE_SHARED_TENANT === '1';
         const ATTEMPTS = SHARED_TENANT ? 5 : 1;
         const attempts: Array<{ create: number; delete: number }> = [];
@@ -95,12 +97,12 @@ describe('exact per-operation billing', () => {
             }
 
             const last = attempts[attempts.length - 1];
-            if (last.create === 6 && last.delete === 6) break;
+            if (last.create === EXPECTED_MILLI && last.delete === EXPECTED_MILLI) break;
         }
 
-        if (!attempts.some((a) => a.create === 6 && a.delete === 6)) {
+        if (!attempts.some((a) => a.create === EXPECTED_MILLI && a.delete === EXPECTED_MILLI)) {
             throw new Error(
-                `no attempt read exactly 6 milli-credits for BOTH the create and the delete: ${JSON.stringify(attempts)}` +
+                `no attempt read exactly ${EXPECTED_MILLI} milli-credits for BOTH the create and the delete: ${JSON.stringify(attempts)}` +
                 (SHARED_TENANT ? '' : ' (strict mode; set SMOKE_SHARED_TENANT=1 if other sessions are using this tenant)'),
             );
         }
@@ -133,10 +135,17 @@ const EXECUTIONS = 3;
 /** The whole usage report, not just the credit total. */
 const usageReport = async (): Promise<any> => (await client.auth.getUsage()) as any;
 
-/** Sum of every exact `*Milli` line in the credit breakdown. */
+/**
+ * The breakdown lines that are ESTIMATES, not charges: `storageEstimateMilli` is the month's storage
+ * estimate, recomputed from current storage on every read, and is not part of `credits.usedMilli`. It moves
+ * whenever storage does (a script created here, an earlier delete settling), so it is left out of the sum.
+ */
+const ESTIMATE_LINES = new Set(['storageEstimateMilli']);
+
+/** Sum of every exact `*Milli` line in the credit breakdown that is a charge (the estimates above excluded). */
 const breakdownMilli = (u: any): number =>
     Object.keys(u.credits.breakdown)
-        .filter((k) => /Milli$/.test(k))
+        .filter((k) => /Milli$/.test(k) && !ESTIMATE_LINES.has(k))
         .reduce((sum, k) => sum + (u.credits.breakdown[k] ?? 0), 0);
 
 describe('script execution time is charged, and itemised as well as counted', () => {
@@ -198,12 +207,18 @@ describe('script execution time is charged, and itemised as well as counted', ()
         expect(after.execution.executions - before.execution.executions).toBe(EXECUTIONS);
         expect(after.execution.totalMillis).toBeGreaterThan(before.execution.totalMillis);
 
-        // 2. The published arithmetic, stated as an identity on the report itself:
-        //    billable = total + (200 ms baseline x executions) - included.
-        //    This is what makes `includedMillis` checkable by you without reconstructing it.
-        expect(after.execution.billableMillis).toBe(
-            after.execution.totalMillis + 200 * after.execution.executions - after.execution.includedMillis,
-        );
+        // 2. The published arithmetic, over these executions: each one's billable time is its span less
+        //    the time its own billable operations earned, never below zero. This script makes no host
+        //    calls, so it earns nothing and its whole span is billable. Asserted on the change rather
+        //    than on the period's totals: a period that began before 0.53.0 also holds executions
+        //    priced with the old 200 ms baseline, and one that covered its span sums as zero.
+        expect(after.execution.includedMillis - before.execution.includedMillis).toBe(0);
+        expect(after.execution.billableMillis - before.execution.billableMillis)
+            .toBe(after.execution.totalMillis - before.execution.totalMillis);
+
+        // 2b. The flat per-execution fee: 10 milli-credits for each of these executions, counted once each.
+        expect(after.execution.chargedExecutions - before.execution.chargedExecutions).toBe(EXECUTIONS);
+        expect(after.execution.feeCreditsMilli - before.execution.feeCreditsMilli).toBe(10 * EXECUTIONS);
 
         // 3. The rate: 1 credit per 100 seconds, i.e. 1 milli-credit per 100 ms of billable time.
         //    Asserted as a BOUND rather than an equality, and the reason is in the charge mechanism
@@ -215,6 +230,8 @@ describe('script execution time is charged, and itemised as well as counted', ()
         //    a wrong RATE, which is what this cell is for.
         const atPublishedRate = Math.floor(after.execution.billableMillis / 100);
         expect(Math.abs(after.execution.creditsMilli - atPublishedRate)).toBeLessThanOrEqual(2);
+        // (Over the whole period, which is why the 0.53.0 change to the baseline does not matter here:
+        // `billableMillis` is the recorded billable time, whatever rule computed it.)
 
         // 4. The charge is ITEMISED, not merely counted. This is the reconciliation claim, and the
         //    reason it is the assertion worth having: the charge lands in the credit total whether or
@@ -223,16 +240,18 @@ describe('script execution time is charged, and itemised as well as counted', ()
         expect(after.credits.usedMilli - before.credits.usedMilli)
             .toBe(breakdownMilli(after) - breakdownMilli(before));
 
-        // 5. …and it is itemised under its OWN line, agreeing with the execution section.
+        // 5. …and it is itemised under its OWN line, agreeing with the execution section: the time
+        //    charge plus the per-execution fee.
         expect(after.credits.breakdown.scriptExecutionMilli - before.credits.breakdown.scriptExecutionMilli)
-            .toBe(after.execution.creditsMilli - before.execution.creditsMilli);
+            .toBe((after.execution.creditsMilli - before.execution.creditsMilli)
+                + (after.execution.feeCreditsMilli - before.execution.feeCreditsMilli));
     });
 
     test('a script that DOES billable work is charged LESS execution time than one that does none', async () => {
         // The pricing model's headline promise, and the only form of it that is falsifiable: each
         // billable operation carries included execution time, so a script that writes a record earns
         // 350 ms of cover while a script that makes no host calls at all earns nothing and pays for
-        // its whole span plus the baseline.
+        // its whole span.
         //
         // Asserted as a COMPARISON rather than as a tolerance on one number. A tolerance is a guess
         // about wall-clock; this is the actual claim, it points the way a naive implementation would

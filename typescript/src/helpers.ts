@@ -26,6 +26,16 @@ import { withRateLimitListener } from './rateLimitFetch';
 export const SKIP_SLOW = process.env.SMOKE_SKIP_SLOW === 'true';
 
 /**
+ * How long a deletion waits for the erasure of fresh audit history. A context delete or a subject erasure completes only
+ * once the stored audit history of the deleted data is confirmed erased, and an audit record younger than the platform's
+ * longest write window (the longest a single request can run, 15 minutes, plus one minute) can be confirmed only after
+ * that window has passed. A smoke writes its data moments before deleting it, so every deletion it starts waits the
+ * whole window; a deletion of older data does not.
+ */
+// smoke-tests/dev-portal/tests/13-public-access.spec.ts keeps a copy of this value: change both with the platform's window.
+export const AUDIT_ERASE_WRITER_WINDOW_MS = 16 * 60_000;
+
+/**
  * Returns a unique tag for naming test data — combines a timestamp and a
  * short random suffix so parallel runs (or rapid sequential runs) don't
  * collide on `externalId` uniqueness constraints.

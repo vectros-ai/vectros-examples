@@ -5,7 +5,7 @@
  * price, 100 milli-credits up to 1,000,000 bytes and 20 more for each further million bytes or part of one (so a text file of
  * 1,000,001 bytes costs 120), and is counted in `documents.ingest.fileProcessed`. An image is
  * stored without being read for a flat 100 milli-credits, counted in `documents.ingest.fileStored`. These are EXACT deltas
- * of the split counters, so this spec runs in the exclusive lane (exclusive-specs.js): nothing else may upload to the tenant
+ * of the split counters, so this spec runs alone: nothing else may upload to the tenant
  * between its two readings.
  *
  * The refusals: over the extraction ceiling (51,000,000 bytes), an init that declares a document format, or leaves the type

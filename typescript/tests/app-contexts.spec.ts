@@ -24,18 +24,23 @@
  */
 import { client, getScopedClient } from '../src/client';
 import type { VectrosClient } from '@vectros-ai/sdk';
-import { uniqueTag, tryCleanup, sleep, SKIP_SLOW, withRateLimitRetry } from '../src/helpers';
+import { uniqueTag, tryCleanup, sleep, SKIP_SLOW, withRateLimitRetry, AUDIT_ERASE_WRITER_WINDOW_MS } from '../src/helpers';
 
 interface MintedToken { token: string; expiresAt: number; }
 
 /**
  * Budget for the context-row-itself convergence poll (see `pollUntilGone`'s
- * use in the destroy-path test below) — several sequential >=60s self-tick
- * phases, about 3 minutes end-to-end. The Jest per-test timeout
- * on that test is DERIVED from this constant (+ margin for everything before
- * it), rather than a second hand-synced number, so the two can't drift.
+ * use in the destroy-path test below). The data drains in a couple of
+ * minutes; the row then stays until the audit history of that data is
+ * confirmed erased, which for data written moments before (as here) takes
+ * the whole audit-erase writer window (`AUDIT_ERASE_WRITER_WINDOW_MS`).
+ * Measured on staging: 17 minutes from the delete to the row's removal.
+ * The budget is that window plus 6 minutes for the drain and the
+ * confirmation checks, which run about every 2 minutes. The Jest per-test
+ * timeout on that test is DERIVED from this constant (+ margin for everything
+ * before it), rather than a second hand-synced number, so the two can't drift.
  */
-const CONTEXT_GONE_TIMEOUT_MS = 300_000;
+const CONTEXT_GONE_TIMEOUT_MS = AUDIT_ERASE_WRITER_WINDOW_MS + 6 * 60_000;
 
 /** Base API URL with any trailing slash trimmed (matches src/client env). */
 function baseUrl(): string {
@@ -327,7 +332,7 @@ describe('app-contexts', () => {
     //
     // SLOW TEST — per-test Jest timeout override (3rd arg), well above the
     // suite's 180s default (jest.config.js). Jest's own per-test override is
-    // the idiomatic mechanism here. About 3 minutes elapse from an accepted
+    // the idiomatic mechanism here. About 17 minutes elapse from an accepted
     // delete to the context row's 404 (CONTEXT_GONE_TIMEOUT_MS's own budget +
     // margin for everything before it — the seed writes, the confirm-gate
     // negatives, the per-row polls).
