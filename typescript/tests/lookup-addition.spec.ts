@@ -2,7 +2,7 @@
  * lookup-addition.spec.ts — adding a lookup to a type that already has records, live.
  *
  * A lookup declared on a type that already holds records does not reach back: a record written before the lookup existed is found
- * by it only after its next write. This spec runs that path end to end on the account of the API key:
+ * by it after its next write (shown here) or after a schema backfill. This spec runs that path end to end on the account of the API key:
  *
  *   1. it creates a type with one lookup (`state`) and writes a record carrying a value for a second field (`orgRef`);
  *   2. it adds a lookup on `orgRef` to the type (`PUT /v1/schemas/{id}` with the full `lookupFields` list);
@@ -59,7 +59,7 @@ describe('lookups: adding one to a type that already has records', () => {
         if (schemaId) await tryCleanup('schema', () => removed(call('DELETE', `/v1/schemas/${schemaId}`)));
     });
 
-    test('finds a record written before the lookup only after its next write', async () => {
+    test('finds a record written before the lookup after its next write', async () => {
         const tag = uniqueTag().replace(/[^a-z0-9]/gi, '').toLowerCase();
         const typeName = `smoke_lookupadd_${tag}`;
         const type = await call('POST', '/v1/schemas', {

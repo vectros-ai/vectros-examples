@@ -199,11 +199,19 @@ export async function recreateSmokeSchema(): Promise<FixtureOutcome> {
   // Seed one record so record_query list/lookup specs assert against real data (record
   // reads are immediate; hybrid_search indexing is async, but the search spec tolerates
   // an empty result, so we don't block on INDEXED here).
-  const seed = await api('POST', '/v1/records', {
-    typeName: SMOKE_TYPE,
-    externalId: 'mcp-smoke-seed',
-    payload: { title: 'Seed', status: 'open', rank: 'm50', area: 'general', note: 'seed' },
-  });
+  // A create right after the delete of a record with the same externalId can answer 409, which
+  // means nothing was written: retry. Any other status, and a 409 that stays, fails below.
+  let seed: ApiResult;
+  for (let attempt = 1; ; attempt++) {
+    seed = await api('POST', '/v1/records', {
+      typeName: SMOKE_TYPE,
+      externalId: 'mcp-smoke-seed',
+      payload: { title: 'Seed', status: 'open', rank: 'm50', area: 'general', note: 'seed' },
+    });
+    if (seed.status !== 409 || attempt === 5) break;
+    console.log(`seed record: HTTP 409 on attempt ${attempt}, retrying: ${JSON.stringify(seed.json)}`);
+    await sleep(3000);
+  }
   if (seed.status < 200 || seed.status >= 300)
     throw new Error(`seed record failed: HTTP ${seed.status} ${JSON.stringify(seed.json)}`);
   return 'provisioned';

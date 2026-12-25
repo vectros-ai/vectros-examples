@@ -60,5 +60,6 @@ server:
 ```
 
 The Vectros CLI can write this configuration for you —
-`vectros bootstrap --tenant live --client code` (or `--client desktop`) merges a scoped
-credential into your MCP client's config. See the `cli/` example.
+`vectros bootstrap --tenant live --client code` (or `--client desktop`) stores a scoped
+key in the CLI's keyring and adds the server to your MCP client's config. Keep the CLI installed: the server
+reads the key through it. See the `cli/` example.

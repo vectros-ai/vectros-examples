@@ -1,6 +1,6 @@
 {
   "name": "vectros-examples-typescript",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Runnable TypeScript examples for the Vectros API, built on the @vectros-ai/sdk client.",
   "license": "Apache-2.0",
   "private": true,

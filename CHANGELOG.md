@@ -5,6 +5,14 @@ adheres to [Semantic Versioning](https://semver.org). The version below is the
 release version of this examples collection; each language example pins a
 published Vectros SDK independently.
 
+## 1.0.1 — 2026-12-26
+
+### Changed
+
+- **`mcp-server`:** the setup of the test data tries again when a create answers `409` right after a delete.
+- **`mcp`:** the README says that `vectros bootstrap` stores the key in the CLI's keyring, so the CLI stays installed.
+- **`lookup-addition`:** the README says that a schema backfill also fills a new lookup.
+
 ## 1.0.0 — 2026-12-24
 
 ### Added

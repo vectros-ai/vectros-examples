@@ -1,6 +1,6 @@
 {
   "name": "vectros-examples-mcp",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Runnable examples exercising the @vectros-ai/mcp-server tools over MCP stdio, and over HTTP in both MCP protocol revisions.",
   "license": "Apache-2.0",
   "private": true,
