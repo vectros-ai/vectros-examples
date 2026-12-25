@@ -131,9 +131,9 @@ describe('the asset field type', () => {
                 { fieldId: 'gallery', fieldType: 'assets', documentTypes: [photoType] },
             ],
             lookupFields: [{ fieldName: 'state' }],
+            erasedWith: ['scope:org'],
             publicView: {
                 mode: 'projection',
-                ownedBy: ['scope:org'],
                 fields: ['title', 'cover', 'gallery'],
                 publishWhen: { field: 'state', in: ['live'] },
             },
@@ -181,7 +181,7 @@ describe('the asset field type', () => {
         const unlisted = await call('POST', '/v1/schemas', {
             typeName: `smoke_unlisted_${tag}`, displayName: 'Unlisted', allowedSurfaces: ['record'],
             fields: [{ fieldId: 'title', fieldType: 'string' }, { fieldId: 'cover', fieldType: 'asset', documentTypes: [photoType] }],
-            publicView: { mode: 'projection', ownedBy: ['scope:org'], fields: ['title'] },
+            erasedWith: ['scope:org'], publicView: { mode: 'projection', fields: ['title'] },
         });
         expect(unlisted.status).toBe(201);
         schemaIds.push(unlisted.body.id);

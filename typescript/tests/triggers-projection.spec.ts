@@ -38,8 +38,9 @@
  * payload written through a firing schema — a quarter-megabyte write per run against a shared
  * tenant. That limit is covered separately in `triggers-input-cap.spec.ts`.
  */
+import type { Vectros } from '@vectros-ai/sdk';
 import { client } from '../src/client';
-import { uniqueTag, tryCleanup, expectReject, pollUntil, sweepFolders } from '../src/helpers';
+import { uniqueTag, tryCleanup, expectReject, pollUntil, sweepFolders, triggerRequest } from '../src/helpers';
 
 describe('triggers: the fields projection declaration', () => {
     const tag = uniqueTag().replace(/-/g, '_');
@@ -168,9 +169,9 @@ describe('triggers: the fields projection declaration', () => {
     test('fields is REQUIRED on create — a rule must state what it reads', async () => {
         // Omitted entirely, not empty: `[]` is a valid declaration meaning "identity only", and the
         // distinction between the two is the whole reason this is required rather than defaulted.
-        const err = await expectReject(client.triggers.createTrigger({
+        const err = await expectReject(client.triggers.createTrigger(triggerRequest({
             body: rule({ fields: undefined }),
-        }), 400);
+        })), 400);
         expect(JSON.stringify(err.body)).toContain('fields');
     });
 
@@ -179,7 +180,7 @@ describe('triggers: the fields projection declaration', () => {
         // unfalsifiable, and any implementation that returned the schema's order, or a sorted copy,
         // would pass. `tag` is also the filterable projection source, so this doubles as proof that
         // a field reaches `fields` WITHOUT carrying `inline: true`.
-        const created = await client.triggers.createTrigger({ body: rule({ fields: ['tag', 'note'] }) });
+        const created = await client.triggers.createTrigger(triggerRequest({ body: rule({ fields: ['tag', 'note'] }) }));
         triggerIds.push(created.id!);
         // Round-trip, not "the call returned 200": a server that dropped `fields` would
         // accept the rule and store nothing, leaving a rule that projects nothing while its
@@ -191,9 +192,9 @@ describe('triggers: the fields projection declaration', () => {
     });
 
     test('the same field declared twice is refused', async () => {
-        const err = await expectReject(client.triggers.createTrigger({
+        const err = await expectReject(client.triggers.createTrigger(triggerRequest({
             body: rule({ fields: ['note', 'note'] }),
-        }), 400);
+        })), 400);
         expect(JSON.stringify(err.body)).toContain('note');
     });
 
@@ -204,9 +205,9 @@ describe('triggers: the fields projection declaration', () => {
         // fields the schema KEEPS ON THE ROW — `inline: true`, `filterable`, or a lookup field. A
         // field that is none of those could reach a script only for rows small enough to stay on the
         // row anyway; that silent, size-dependent behaviour is what the declaration prevents.
-        const err = await expectReject(client.triggers.createTrigger({
+        const err = await expectReject(client.triggers.createTrigger(triggerRequest({
             body: rule({ fields: ['bulk'] }),
-        }), 400);
+        })), 400);
         const message = JSON.stringify(err.body);
         expect(message).toContain('bulk');
         // Listing the recognised set is the published contract, not a nicety: without it a client
@@ -217,9 +218,9 @@ describe('triggers: the fields projection declaration', () => {
     });
 
     test('a sensitive field is refused even though it is otherwise well-formed', async () => {
-        const err = await expectReject(client.triggers.createTrigger({
+        const err = await expectReject(client.triggers.createTrigger(triggerRequest({
             body: rule({ fields: ['secret'] }),
-        }), 400);
+        })), 400);
         expect(JSON.stringify(err.body)).toContain('secret');
     });
 
@@ -228,9 +229,9 @@ describe('triggers: the fields projection declaration', () => {
     test('ARM 1: a rule that projects fields but holds NO read of the firing type is refused', async () => {
         // The grant is otherwise valid and would declare fine with `fields: []` — it is the
         // combination that is refused, which is why this cannot be caught by grant validation alone.
-        const err = await expectReject(client.triggers.createTrigger({
+        const err = await expectReject(client.triggers.createTrigger(triggerRequest({
             body: rule({ fields: ['note'], scopes: [{ allowed_actions: ['folders:cr'] }] }),
-        }), 400);
+        })), 400);
         // The two arms produce DIFFERENT messages, and asserting the common word 'fields' on both
         // would let a backend that collapsed them into one message still pass — losing the half
         // that tells a client which fix applies. This arm's remedy is "grant the read".
@@ -243,7 +244,7 @@ describe('triggers: the fields projection declaration', () => {
         // This is the one a client hits by copying a scoped example: the clause looks careful and
         // more restrictive, and that is precisely the problem. Dispatch does not consult data_scope,
         // so the rule would receive input.record for rows this clause cannot read.
-        const err = await expectReject(client.triggers.createTrigger({
+        const err = await expectReject(client.triggers.createTrigger(triggerRequest({
             body: rule({
                 fields: ['note'],
                 scopes: [{
@@ -251,7 +252,7 @@ describe('triggers: the fields projection declaration', () => {
                     data_scope: { userId: ['11111111-2222-3333-4444-555555555555'] },
                 }],
             }),
-        }), 400);
+        })), 400);
         // ...whereas THIS arm's remedy is "drop the constraint or use a placeholder", so the error
         // must name the data_scope it objected to. See ARM 1 for why the distinction is asserted.
         const message = JSON.stringify(err.body);
@@ -267,13 +268,13 @@ describe('triggers: the fields projection declaration', () => {
         // Asserting this is what stops ARM 2 being "fixed" into refusing every data_scope: with only
         // the refusal cells above, tightening the check to a blanket ban would leave the suite green
         // while breaking the only correct way to write a scoped trigger grant.
-        const created = await client.triggers.createTrigger({ body: rule({
+        const created = await client.triggers.createTrigger(triggerRequest({ body: rule({
             fields: ['note'],
             scopes: [{
                 allowed_actions: ['folders:cr', `records:r:${recordType}`],
                 data_scope: { userId: ['${{ input.userId }}'] },
             }],
-        }) });
+        }) }));
         triggerIds.push(created.id!);
         expect(created.fields).toEqual(['note']);
     });
@@ -283,22 +284,22 @@ describe('triggers: the fields projection declaration', () => {
         // not mention `fields` must not be read as "declare nothing". Silently emptying it would
         // leave the rule alive and firing with an empty `input.record` — no error, no signal, and the
         // script simply stops seeing the data it was written around.
-        const created = await client.triggers.createTrigger({ body: rule({ fields: ['note'] }) });
+        const created = await client.triggers.createTrigger(triggerRequest({ body: rule({ fields: ['note'] }) }));
         triggerIds.push(created.id!);
         expect(created.fields).toEqual(['note']);
 
         const body = rule({ name: created.name });
         delete body.fields;                       // omitted entirely, not sent as []
-        const afterOmit = await client.triggers.updateTrigger({ id: created.id!, body });
+        const afterOmit = await client.triggers.updateTrigger(triggerRequest({ id: created.id!, body }));
         expect(afterOmit.fields).toEqual(['note']);
         // ...and it is stored that way, not just echoed.
         expect((await client.triggers.getTrigger({ id: created.id! })).fields).toEqual(['note']);
 
         // The control: a SUPPLIED list really does replace. Without this, an update path that
         // ignored `fields` outright would pass the assertion above for the wrong reason.
-        const afterReplace = await client.triggers.updateTrigger({
+        const afterReplace = await client.triggers.updateTrigger(triggerRequest({
             id: created.id!, body: rule({ name: created.name, fields: [] }),
-        });
+        }));
         expect(afterReplace.fields).toEqual([]);
     });
 
@@ -310,9 +311,9 @@ describe('triggers: the fields projection declaration', () => {
         // leave the rule silently unservable — the field simply stops arriving in input.record, with
         // no error anywhere. A 409 here is the only thing that makes that visible.
         const ruleName = `smoke_pin_${uniqueTag().replace(/-/g, '_')}`;
-        const created = await client.triggers.createTrigger({
+        const created = await client.triggers.createTrigger(triggerRequest({
             body: rule({ name: ruleName, fields: ['note'] }),
-        });
+        }));
         triggerIds.push(created.id!);
 
         const err = await expectReject(client.schemas.updateSchema({ id: schemaId, body: {
@@ -411,7 +412,7 @@ describe('triggers: the fields projection declaration', () => {
             });
             scriptIds.push(pushed.id!);
 
-            const rule2 = await client.triggers.createTrigger({ body: {
+            const rule2 = await client.triggers.createTrigger(triggerRequest({ body: {
                 name: `smoke_disclose_rule_${uniqueTag().replace(/-/g, '_')}`,
                 firingSource: { schemaId, event: 'CREATE' },
                 fields: [],   // identity-only projection — the case this cell shows is NOT enough
@@ -423,9 +424,9 @@ describe('triggers: the fields projection declaration', () => {
                     // clause genuinely cannot read the row — the case a `fields: []` declaration
                     // alone does not protect against.
                     { allowed_actions: [`records:r:${recordType}`],
-                      data_scope: { userId: ['00000000-0000-0000-0000-000000000000'] } as unknown as Record<string, Record<string, unknown>> },
+                      data_scope: { userId: ['00000000-0000-0000-0000-000000000000'] } as unknown as Vectros.ScopeClause['data_scope'] },
                 ],
-            } });
+            } }));
             triggerIds.push(rule2.id!);
 
             const rec = await client.records.createRecord({ body: {

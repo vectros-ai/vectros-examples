@@ -5,6 +5,38 @@ adheres to [Semantic Versioning](https://semver.org). The version below is the
 release version of this examples collection; each language example pins a
 published Vectros SDK independently.
 
+## 1.0.0 — 2026-12-24
+
+### Added
+
+- **`records-aggregate`** (TypeScript) counts the records of a type or a lookup match with `POST /v1/records/aggregate`, and continues a
+  stopped call to the exact total.
+- **`ScriptsSmokeTest`** (Java) and **`test_scripts`** (Python) read the newest version of a script and list its versions.
+- **`self-export`** covers `/v1/me/export`, a person's export of their own data.
+- **`data-export`** also covers `excludeFromPersonExport`, `includeTypes` and the text of a document created from text.
+- **`public-search`** also covers `stemming`, `highlight` and the public searches counted in the usage report.
+- **`capabilities`** also covers `mcp-connect`, the capability a member needs to sign in through a hosted MCP connector, and the access
+  log's `actingViaKind` filter.
+- **`mcp-server`:** an example of both MCP protocol revisions over HTTP, and of `stemming` in `hybrid_search`.
+- **Java:** `AgentRunSmokeTest` starts an agent run and reads its events to the end (opt-in, `VECTROS_SMOKE_RUNS=1`), and
+  `ChatSmokeTest` also asks a question about one document.
+- **`runs`** (TypeScript) also reads a run's events through the SDK client.
+
+### Changed
+
+- **The examples target SDK 1.0.0** (`^1.0.0`, `vectros>=1.0.0,<2.0.0`, Java `1.0.0`).
+- **`mcp-server`:** the examples need `@vectros-ai/mcp-server` 1.0.0 or later, and expect its 27 tools.
+- **`mcp-server`:** the tests stop when `VECTROS_API_BASE_URL` is not set, and refuse `https://api.vectros.ai` unless
+  `VECTROS_SMOKE_ALLOW_PRODUCTION=1` is set. `mcp/run.sh` sets the second one for you.
+- The stream tolerance test expects what the Java SDK 1.0.0 does with an event it does not know and with a lost connection.
+- The public-access examples name a public type's owners in the schema's `erasedWith`, and the trigger examples send a trigger rule's
+  fields directly in the request.
+- **`scripts-triggers`** reads the newest version of a script with `GET /v1/scripts/latest`.
+- The app-context, deleted-user, document-ask and billing examples wait longer, or try again, before they fail. `SMOKE_SKIP_SLOW=true` also
+  skips the deleted-user example.
+- **The setup commands name the tenant** (`vectros bootstrap --tenant live`), which CLI 1.0.0 requires.
+- The Java examples pass `limit` as an `int`, as the Java SDK 1.0.0 takes it.
+
 ## 0.23.0 — 2026-12-11
 
 ### Added

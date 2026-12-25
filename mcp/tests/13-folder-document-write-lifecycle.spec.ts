@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnServer } from './helpers.js';
 import { parseToolResult as parse } from './fixtures.js';
+import { apiBaseUrl } from './api-base.js';
 
 /**
  * Tier-3 smoke — folder CRUD + document writes, the full lifecycle:
@@ -19,7 +20,7 @@ import { parseToolResult as parse } from './fixtures.js';
  * forbidden (scope) — never early-returns to mask a real failure.
  */
 
-const BASE = (process.env.VECTROS_API_BASE_URL ?? 'https://api.vectros.ai').replace(/\/$/, '');
+const BASE = apiBaseUrl();
 const KEY = process.env.VECTROS_API_KEY;
 
 async function rawDelete(path: string): Promise<void> {

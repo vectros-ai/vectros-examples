@@ -1,5 +1,5 @@
 """
-test_namespaces.py -- 0.40.0: namespace placement and namespace membership.
+test_namespaces.py -- namespace placement and namespace membership.
 The Python-language analogue of namespaces.spec.ts (see that file for the
 full mechanism). Ports one representative test per axis (tenant-wide
 placement CRUD; the membership-follows-the-record + immediate-revocation

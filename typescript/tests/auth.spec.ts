@@ -151,7 +151,7 @@ describe('auth', () => {
     });
 
     // -------------------------------------------------------------------------
-    // 0.38.0 — placement matchers in data_scope. The two tests below are
+    // placement matchers in data_scope. The two tests below are
     // illustrative, not exhaustive: they show the SHAPE a customer authoring
     // a data_scope needs to know, not a proof of every matcher combination.
     // -------------------------------------------------------------------------
@@ -325,8 +325,8 @@ describe('auth', () => {
     });
 
     // Any ${{ … }}-shaped dataScope value other than the exact recognised spellings
-    // (${{ self.* }}, ${{ any }}, ${{ under.self.userId }}, ${{ under.self.scope.<ns> }}, and — since
-    // 0.40.0 — ${{ member.scope.<ns> }} / ${{ member.scope.<ns>:<level> }}, see namespaces.spec.ts) must
+    // (${{ self.* }}, ${{ any }}, ${{ under.self.userId }}, ${{ under.self.scope.<ns> }}, and
+    // ${{ member.scope.<ns> }} / ${{ member.scope.<ns>:<level> }}, see namespaces.spec.ts) must
     // be rejected at mint time — guarding against a near-miss spelling silently storing as an inert,
     // always-false literal.
     test.each([

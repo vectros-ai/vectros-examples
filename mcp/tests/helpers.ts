@@ -5,6 +5,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { resolve } from 'node:path';
+import { apiBaseUrl } from './api-base.js';
 
 const CLI_PATH = resolve(
   process.cwd(),
@@ -54,8 +55,7 @@ export async function spawnServer(extraEnv: Record<string, string> = {}): Promis
     env: {
       ...process.env,
       VECTROS_API_KEY: apiKey,
-      VECTROS_API_BASE_URL:
-        process.env.VECTROS_API_BASE_URL ?? 'https://api.vectros.ai',
+      VECTROS_API_BASE_URL: apiBaseUrl(),
       ...extraEnv,
     },
   });

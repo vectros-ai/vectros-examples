@@ -4,7 +4,8 @@ These examples exercise the official Vectros MCP server,
 [`@vectros-ai/mcp-server`](https://www.npmjs.com/package/@vectros-ai/mcp-server),
 which exposes the Vectros API as [Model Context Protocol](https://modelcontextprotocol.io/)
 tools for agentic use. Each example launches the published server, speaks MCP
-over stdio, and exercises a tool against your tenant.
+over stdio (one example uses HTTP on local loopback ports), and exercises a tool
+against your tenant.
 
 ## Run them
 
@@ -26,11 +27,17 @@ modes, and the all-items-failed shape the endpoint answers `200` for); `record_q
 `folderId` and account-wide `recent` list modes; folder CRUD; `list_schemas`,
 `lookup_principal`, `version_history`, and `current_identity`; and the agent tools
 (`agent_list`, `agent_run` with a budget, `run_get`; `agent_run` makes a real, billed run, so it is skipped unless you set `VECTROS_SMOKE_RUNS=1`) against an agent the example stores
-and removes itself.
+and removes itself. The protocol-eras example serves the tools over HTTP, from the
+`vectros-mcp-server-http` binary and from the hosted entry point
+(`handleHostedMcpRequest`) with a connector identity and a tool filter, and checks
+that clients of the 2025 and the 2026-07-28 MCP protocol revisions see the same
+tools.
 
-The examples need `@vectros-ai/mcp-server` 0.23.0 or later: the query-parity example sends `hybrid_search` the
-`stopwords` argument that version added, and the handshake example expects the full list of 26 tools. `run.sh` runs the
-latest published version; set `VECTROS_MCP_SMOKE_PACKAGE` (for example `@vectros-ai/mcp-server@0.23.0`) to run another.
+The examples need `@vectros-ai/mcp-server` 1.0.0 or later: the protocol-eras example calls the server with both the
+2025 and the 2026-07-28 MCP protocol revisions and passes the hosted entry point a connector identity, which that version
+added; the query-parity example sends `hybrid_search` the `stopwords` argument; and the handshake example expects the
+full list of 27 tools. `run.sh` runs the latest published version; set `VECTROS_MCP_SMOKE_PACKAGE` (for example
+`@vectros-ai/mcp-server@1.0.0`) to run another.
 
 ## Using the server with your own MCP client
 
@@ -53,5 +60,5 @@ server:
 ```
 
 The Vectros CLI can write this configuration for you —
-`vectros bootstrap --client code` (or `--client desktop`) merges a scoped
+`vectros bootstrap --tenant live --client code` (or `--client desktop`) merges a scoped
 credential into your MCP client's config. See the `cli/` example.

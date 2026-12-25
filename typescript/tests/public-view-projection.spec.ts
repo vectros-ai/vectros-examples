@@ -3,13 +3,13 @@
  *
  * A record type can make some of its fields public: `publicView: { mode: 'projection', fields: [...] }`.
  * Each published record then has a public copy holding only those fields. This spec checks the
- * contract an owner can observe with their own key (anonymous reads are not part of this release):
+ * contract an owner can observe with their own key (the `public-*` specs cover anonymous reads):
  *
  *   1. publish: a record of the type has a copy, `GET /v1/records/{id}/public-view` returns ONLY the
  *      listed fields, never the private one;
  *   2. unpublish: archiving the record unpublishes it (`published: false`, no fields);
  *   3. erasure: erasing the owner deletes the record; its public view then answers 404, and the certificate counts the record as
- *      deleted, never as a shared row skipped. Opt-in: set `PUBLIC_VIEW_ERASURE_CHECK=1` to run it (about 10 minutes).
+ *      deleted, never as a shared row skipped. Opt-in: set `PUBLIC_VIEW_ERASURE_CHECK=1` to run it (20 to 25 minutes).
  *
  * What this spec CANNOT see: whether the copy ROW is gone. Copies are not addressable over the API, so the row-level
  * guarantees (the copy deleted in the record's own transaction, zero copy rows after erasure) are not checked here.
@@ -61,7 +61,7 @@ async function createProjectionType(): Promise<{ typeName: string; schemaId: str
             { fieldId: 'city', fieldType: 'string' },
             { fieldId: 'phone', fieldType: 'string' },
         ],
-        publicView: { mode: 'projection', ownedBy: ['scope:org'], fields: ['title', 'city'] },
+        erasedWith: ['scope:org'], publicView: { mode: 'projection', fields: ['title', 'city'] },
     });
     if (r.status === 409 && r.body.errorCode === 'PUBLIC_ACCESS_NOT_ENABLED') {
         throw new Error('PRECONDITION: public access is not turned on for this account; the account owner must enable it before this spec can run.');
@@ -118,7 +118,7 @@ describe('public views: projection mode', () => {
         }
     }, 120_000);
 
-    // OPT-IN: set PUBLIC_VIEW_ERASURE_CHECK=1 (and leave SMOKE_SKIP_SLOW unset); it takes roughly 10 minutes.
+    // OPT-IN: set PUBLIC_VIEW_ERASURE_CHECK=1 (and leave SMOKE_SKIP_SLOW unset); it takes 20 to 25 minutes, so the wait allows 30 and the test 35.
     (SKIP_SLOW || process.env.PUBLIC_VIEW_ERASURE_CHECK !== '1' ? test.skip : test)('erasing the owner deletes the record, its public view answers 404, and the certificate counts the record', async () => {
         const orgReply = await call('POST', '/v1/entities/org', { externalId: 'pvproj-erase-' + uniqueTag(), name: 'Projection Erase Org' });
         expectStatus(orgReply, 201);
@@ -135,7 +135,7 @@ describe('public views: projection mode', () => {
         const submitted = await call('POST', '/v1/erasure-requests', { subjectType: 'org', subjectId: org.id, contextScope: ['default'] });
         expect([200, 201, 202]).toContain(submitted.status);
         const requestId = submitted.body.requestId as string;
-        const deadline = Date.now() + 1_200_000;
+        const deadline = Date.now() + 1_800_000;
         let done: Json = {};
         while (Date.now() < deadline) {
             done = (await call('GET', `/v1/erasure-requests/${requestId}`)).body;
@@ -149,7 +149,7 @@ describe('public views: projection mode', () => {
         // a public type's owned record is counted as deleted, never as a shared row skipped
         expect(done.certificate).toBeDefined();
         expect(done.certificate.sharedRowsSkipped).toBe(0);
-    }, 1_500_000);
+    }, 2_100_000);
 
     test('republish answers with its progress, and a second request returns the running one', async () => {
         const { schemaId } = await createProjectionType();
@@ -174,7 +174,7 @@ describe('public views: projection mode', () => {
 
         const noFields = await call('POST', '/v1/schemas', {
             typeName: `smoke_pvnof_${uniqueTag()}`, displayName: 'x', allowedSurfaces: ['record'],
-            fields: [{ fieldId: 'title', fieldType: 'string' }], publicView: { ownedBy: ['scope:org'] },
+            fields: [{ fieldId: 'title', fieldType: 'string' }], erasedWith: ['userId'], publicView: {},
         });
         expectStatus(noFields, 400);
         expect(noFields.body.errorCode).toBe('PUBLIC_VIEW_FIELDS_INVALID');

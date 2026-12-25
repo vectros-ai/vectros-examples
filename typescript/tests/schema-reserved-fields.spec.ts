@@ -82,7 +82,7 @@ describe('schemas: reserved search-index metadata field ids', () => {
         );
 
         // Keys the search index writes on both surfaces: the `_geo_` prefix (a location field's generated keys) and the two
-        // public-copy markers, which are matched in any letter case. API 0.50.0 or later.
+        // public-copy markers, which are matched in any letter case.
         test.each([
             ['record', '_geo_where'],
             ['document', '_geo_where'],

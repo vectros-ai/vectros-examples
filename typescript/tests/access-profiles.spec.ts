@@ -69,7 +69,7 @@ describe('access-profiles', () => {
             try {
                 const loaded = await client.auth.getRole({ contextId: ctxId, roleId });
                 expect(loaded.roleId).toBe(roleId);
-                // API 0.53.0 or later: a role read reports how close its permissions are to the scope-size limit, measured as a
+                // a role read reports how close its permissions are to the scope-size limit, measured as a
                 // sign-in measures them. One small clause is far under every limit.
                 const size = (loaded as unknown as { scopeSize?: {
                     compressedBytes: number; limitBytes: number; clauses: number; clauseLimit: number; overLimit: boolean;
@@ -251,7 +251,7 @@ describe('access-profiles', () => {
         });
 
         // ---------------------------------------------------------------
-        // 0.41.0 — roleIds: multi-role AccessProfile composition. roleIds
+        // roleIds: multi-role AccessProfile composition. roleIds
         // (plural) concatenates each named role's clauses additively — the
         // granted action set is the UNION of what each role's own clauses
         // grant, each clause still keyed to its own authoring role. roleId
@@ -307,7 +307,7 @@ describe('access-profiles', () => {
                 duoKeyId = duoKey.keyId;
                 const duoScoped = getScopedClient(duoKey.rawKey!);
                 await expect(duoScoped.documents.listDocuments()).resolves.toBeDefined();
-                await expect(duoScoped.records.listRecords({ recent: 'true' })).resolves.toBeDefined();
+                await expect(duoScoped.records.listRecords({ recent: 'true' as never })).resolves.toBeDefined();
             } finally {
                 if (duoKeyId) await tryCleanup('duo key', () => client.auth.revokeScopedKey({ keyId: duoKeyId! }));
                 await tryCleanup('solo profile', () => client.auth.deleteAccessProfile({ contextId: ctxId, principalId: soloPrincipal }));
@@ -324,7 +324,7 @@ describe('access-profiles', () => {
             // schema rejects them. Any grammar-valid scope:<namespace> key is
             // an allowed override (at most two scope dimensions).
             //
-            // Since 0.36.0 the override VALUES are authorized like scopes: a root
+            // The override VALUES are authorized like scopes: a root
             // key's override must reference an entity that EXISTS in the account
             // (a 400 naming the value otherwise). So we seed real org/client
             // entities and override to their ids — not arbitrary literals.
@@ -374,10 +374,10 @@ describe('access-profiles', () => {
         });
 
         test('identityOverrides REJECTS a value referencing a nonexistent entity with 400', async () => {
-            // The 0.36.0 fail-closed half: a root key cannot override to an
+            // The fail-closed half: a root key cannot override to an
             // identity value that does not exist — the request is refused with a
             // 400 naming the value, rather than minting a dangling reference.
-            // A REAL backing principal (0.40.0) so this 400 is genuinely the
+            // A REAL backing principal so this 400 is genuinely the
             // identityOverrides rejection under test, not a principalId 400
             // that happens to carry the same status code for a different reason.
             const { principalId, userId } = await realPrincipal();
@@ -411,7 +411,7 @@ describe('access-profiles', () => {
             }
         });
 
-        // 0.40.0 — a usr_<id> principalId must name a REAL user in the
+        // a usr_<id> principalId must name a REAL user in the
         // tenant. Every other test in this file uses realPrincipal() as
         // scaffolding specifically because of this rule, but none directly
         // asserts the rejection itself.

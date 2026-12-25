@@ -21,7 +21,7 @@
  * opted in via `capabilities.triggersEnabled`, a stored script, and a rule naming all of them.
  */
 import { client } from '../src/client';
-import { uniqueTag, sleep, tryCleanup, pollUntil, drainCursor, SKIP_SLOW } from '../src/helpers';
+import { uniqueTag, sleep, tryCleanup, pollUntil, drainCursor, SKIP_SLOW, triggerRequest } from '../src/helpers';
 
 /** Long enough for a real async dispatch (about 25s), polled to 150s. */
 const FIRE_TIMEOUT_MS = 150_000;
@@ -148,14 +148,14 @@ describe('triggers: a declared rule fires', () => {
         const pushed = await client.scripts.createScript({ name: scriptName, source });
         scriptIds.push(pushed.id!);
 
-        const rule = await client.triggers.createTrigger({ body: {
+        const rule = await client.triggers.createTrigger(triggerRequest({ body: {
             name: `smoke_rule_${uniqueTag().replace(/-/g, '_')}`,
             firingSource: { schemaId, event: 'CREATE' },
             fields,
             scriptRef: { name: scriptName, version: 'latest' },
             principalId: servicePrincipalId,
             scopes: [{ allowed_actions: ['folders:cr', ...extraActions] }],
-        } });
+        } }));
         triggerIds.push(rule.id!);
     }
 
@@ -266,14 +266,14 @@ describe('triggers: a declared rule fires', () => {
             `vectros.folders.create({ name: 'fired-' + input.previous.note + '-to-' + input.record.note });` });
         scriptIds.push(pushed.id!);
 
-        const rule = await client.triggers.createTrigger({ body: {
+        const rule = await client.triggers.createTrigger(triggerRequest({ body: {
             name: `smoke_updrule_${uniqueTag().replace(/-/g, '_')}`,
             firingSource: { schemaId, event: 'UPDATE' },
             fields: ['note'],
             scriptRef: { name: scriptName, version: 'latest' },
             principalId: servicePrincipalId,
             scopes: [{ allowed_actions: ['folders:cr', `records:r:${recordType}`] }],
-        } });
+        } }));
         triggerIds.push(rule.id!);
 
         // Create first (the CREATE rules declared by other cells do not fire on this schema unless
@@ -311,14 +311,14 @@ describe('triggers: a declared rule fires', () => {
             `vectros.folders.create({ name: 'fired-deleted-' + input.record.note });` });
         scriptIds.push(pushed.id!);
 
-        const rule = await client.triggers.createTrigger({ body: {
+        const rule = await client.triggers.createTrigger(triggerRequest({ body: {
             name: `smoke_delrule_${uniqueTag().replace(/-/g, '_')}`,
             firingSource: { schemaId, event: 'DELETE' },
             fields: ['note'],
             scriptRef: { name: scriptName, version: 'latest' },
             principalId: servicePrincipalId,
             scopes: [{ allowed_actions: ['folders:cr', `records:r:${recordType}`] }],
-        } });
+        } }));
         triggerIds.push(rule.id!);
 
         const rec = await client.records.createRecord({ body: { typeName: recordType, payload: { note: gone } } });
@@ -407,8 +407,8 @@ describe('triggers: a rule whose script writes a record that fires it again is b
      */
     const chainRecords = () => drainCursor((startFrom) => client.records.listRecords(
         startFrom
-            ? { type: chainType, startFrom, limit: 100, includePayload: 'true' }
-            : { type: chainType, limit: 100, includePayload: 'true' }));
+            ? { type: chainType, startFrom, limit: 100, includePayload: 'true' as never }
+            : { type: chainType, limit: 100, includePayload: 'true' as never }));
 
     beforeAll(async () => {
         const serviceUser = await client.identity.createUser({ body: {
@@ -440,7 +440,7 @@ describe('triggers: a rule whose script writes a record that fires it again is b
         ].join('\n') });
         scriptId = script.id!;
 
-        const rule = await client.triggers.createTrigger({ body: {
+        const rule = await client.triggers.createTrigger(triggerRequest({ body: {
             name: `smoke_chainrule_${uniqueTag().replace(/-/g, '_')}`,
             firingSource: { schemaId, event: 'CREATE' },
             fields: ['hop'],
@@ -448,7 +448,7 @@ describe('triggers: a rule whose script writes a record that fires it again is b
             principalId: servicePrincipalId,
             // Reads the firing type (a rule may project only what its grant could read) and writes it.
             scopes: [{ allowed_actions: [`records:cr:${chainType}`] }],
-        } });
+        } }));
         ruleId = rule.id!;
     }, 120_000);
 

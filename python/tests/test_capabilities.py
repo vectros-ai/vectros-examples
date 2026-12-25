@@ -1,5 +1,5 @@
 """
-test_capabilities.py -- 0.40.0: `granted_capabilities` on a scope clause (role
+test_capabilities.py -- `granted_capabilities` on a scope clause (role
 or access profile) -- named platform capabilities that reach across a
 partition boundary, which `allowed_actions` cannot express. The Python-
 language analogue of capabilities.spec.ts (see that file for the full
@@ -29,9 +29,9 @@ import support
 
 def _mint_capable_key(root: vectros.VectrosApi, ctx_id: str, user_id: str, allowed_actions, granted_capabilities=None):
     principal_id = f"usr_{user_id}"
-    # upsert=True: mirrors capabilities.spec.ts -- create_access_profile is
-    # idempotent-by-principal_id, so a later call must upsert or its
-    # allowed_actions/granted_capabilities silently never take effect.
+    # Give every call its own user: a running server can keep judging a user by the
+    # profile it read before, for up to 5 minutes, so a profile widened by a second
+    # call for the same user may not be in effect yet.
     root.auth.create_access_profile(
         ctx_id, principal_id=principal_id, upsert=True,
         scopes=[vectros.ScopeClause(allowed_actions=allowed_actions, granted_capabilities=granted_capabilities)],
@@ -50,6 +50,23 @@ def ctx(client):
     client.auth.create_app_context(context_id=ctx_id, name="capabilities spec (python)")
     yield ctx_id
     support.try_cleanup("context", lambda: client.auth.delete_app_context(ctx_id, confirm=ctx_id))
+
+
+@pytest.fixture
+def new_caller(client, ctx):
+    """Creates a new user to mint a key for. Each one is deleted with its profile after the test,
+    also when the test's setup fails part-way."""
+    ids = []
+
+    def create():
+        user = client.identity.create_user(external_id=support.unique_tag())
+        ids.append(user.id)
+        return user
+
+    yield create
+    for user_id in ids:
+        support.try_cleanup("caller profile", lambda: client.auth.delete_access_profile(ctx, f"usr_{user_id}"))
+        support.try_cleanup("caller", lambda: client.identity.delete_user(user_id))
 
 
 # -----------------------------------------------------------------------
@@ -143,15 +160,16 @@ def test_member_lifecycle_permits_invite_creating_a_brand_new_member(client, ctx
 # delegate-mint -- POST /v1/admin/keys/scoped bound to a DIFFERENT principal
 # -----------------------------------------------------------------------
 
-def test_delegate_mint_gates_minting_a_key_for_another_principal(client, ctx):
-    user = client.identity.create_user(external_id=support.unique_tag())
+def test_delegate_mint_gates_minting_a_key_for_another_principal(client, ctx, new_caller):
+    without = new_caller()
+    with_capability = new_caller()
     other = client.identity.create_user(external_id=support.unique_tag())
     client.auth.create_access_profile(
         ctx, principal_id=f"usr_{other.id}", scopes=[vectros.ScopeClause(allowed_actions=["records:r"])],
     )
     try:
         # Negative: keys:c alone cannot mint bound to a DIFFERENT principal.
-        scoped, key_id = _mint_capable_key(client, ctx, user.id, ["keys:c", "records:r"])
+        scoped, key_id = _mint_capable_key(client, ctx, without.id, ["keys:c", "records:r"])
         try:
             with pytest.raises(vectros.core.api_error.ApiError) as exc:
                 scoped.auth.create_scoped_key(
@@ -162,10 +180,8 @@ def test_delegate_mint_gates_minting_a_key_for_another_principal(client, ctx):
         finally:
             support.try_cleanup("probe key", lambda: client.auth.revoke_scoped_key(key_id))
 
-        # Positive: keys:c + delegate-mint CAN. Re-mints against the SAME user
-        # rather than a third principal -- create_access_profile(upsert=True)
-        # inside _mint_capable_key re-authors the same profile's capabilities.
-        scoped2, key_id2 = _mint_capable_key(client, ctx, user.id, ["keys:c", "records:r"], ["delegate-mint"])
+        # Positive: keys:c + delegate-mint CAN.
+        scoped2, key_id2 = _mint_capable_key(client, ctx, with_capability.id, ["keys:c", "records:r"], ["delegate-mint"])
         try:
             delegated = scoped2.auth.create_scoped_key(
                 key_name="delegate-ok-" + support.unique_tag(), tenant_id=support.require_env("VECTROS_LIVE_TENANT_ID"),
@@ -176,8 +192,6 @@ def test_delegate_mint_gates_minting_a_key_for_another_principal(client, ctx):
         finally:
             support.try_cleanup("probe key 2", lambda: client.auth.revoke_scoped_key(key_id2))
     finally:
-        support.try_cleanup("profile", lambda: client.auth.delete_access_profile(ctx, f"usr_{user.id}"))
-        support.try_cleanup("user", lambda: client.identity.delete_user(user.id))
         support.try_cleanup("other profile", lambda: client.auth.delete_access_profile(ctx, f"usr_{other.id}"))
         support.try_cleanup("other user", lambda: client.identity.delete_user(other.id))
 
@@ -187,26 +201,23 @@ def test_delegate_mint_gates_minting_a_key_for_another_principal(client, ctx):
 # cross-context) forensic axis
 # -----------------------------------------------------------------------
 
-def test_forensic_read_gates_the_tenant_wide_caller_key_id_axis(client, ctx):
-    user = client.identity.create_user(external_id=support.unique_tag())
+def test_forensic_read_gates_the_tenant_wide_caller_key_id_axis(client, ctx, new_caller):
+    without = new_caller()
+    with_capability = new_caller()
+    scoped, key_id = _mint_capable_key(client, ctx, without.id, ["access-log:r"])
     try:
-        scoped, key_id = _mint_capable_key(client, ctx, user.id, ["access-log:r"])
-        try:
-            with pytest.raises(vectros.core.api_error.ApiError) as exc:
-                scoped.auth.get_access_log(caller_key_id=key_id, limit=5)
-            assert support.status_of(exc.value) == 403
-        finally:
-            support.try_cleanup("probe key", lambda: client.auth.revoke_scoped_key(key_id))
-
-        scoped2, key_id2 = _mint_capable_key(client, ctx, user.id, ["access-log:r"], ["forensic-read"])
-        try:
-            page = scoped2.auth.get_access_log(caller_key_id=key_id2, limit=5)
-            assert isinstance(page.data, list)
-        finally:
-            support.try_cleanup("probe key 2", lambda: client.auth.revoke_scoped_key(key_id2))
+        with pytest.raises(vectros.core.api_error.ApiError) as exc:
+            scoped.auth.get_access_log(caller_key_id=key_id, limit=5)
+        assert support.status_of(exc.value) == 403
     finally:
-        support.try_cleanup("profile", lambda: client.auth.delete_access_profile(ctx, f"usr_{user.id}"))
-        support.try_cleanup("user", lambda: client.identity.delete_user(user.id))
+        support.try_cleanup("probe key", lambda: client.auth.revoke_scoped_key(key_id))
+
+    scoped2, key_id2 = _mint_capable_key(client, ctx, with_capability.id, ["access-log:r"], ["forensic-read"])
+    try:
+        page = scoped2.auth.get_access_log(caller_key_id=key_id2, limit=5)
+        assert isinstance(page.data, list)
+    finally:
+        support.try_cleanup("probe key 2", lambda: client.auth.revoke_scoped_key(key_id2))
 
 
 # -----------------------------------------------------------------------
@@ -214,8 +225,9 @@ def test_forensic_read_gates_the_tenant_wide_caller_key_id_axis(client, ctx):
 # reach for a principal OTHER than the caller's own
 # -----------------------------------------------------------------------
 
-def test_context_directory_read_gates_cross_context_principal_lookup(client, ctx):
-    caller = client.identity.create_user(external_id=support.unique_tag())
+def test_context_directory_read_gates_cross_context_principal_lookup(client, ctx, new_caller):
+    without = new_caller()
+    with_capability = new_caller()
     ctx_b = ("capb" + support.unique_tag())[:31]
     client.auth.create_app_context(context_id=ctx_b, name="context-directory-read B (python)")
     other = client.identity.create_user(external_id=support.unique_tag())
@@ -223,7 +235,7 @@ def test_context_directory_read_gates_cross_context_principal_lookup(client, ctx
     client.auth.create_access_profile(ctx_b, principal_id=f"usr_{other.id}", scopes=[vectros.ScopeClause(allowed_actions=["records:r"])])
     try:
         # Negative: profiles:r alone sees the OWN context only.
-        scoped, key_id = _mint_capable_key(client, ctx, caller.id, ["profiles:r"])
+        scoped, key_id = _mint_capable_key(client, ctx, without.id, ["profiles:r"])
         try:
             seen = scoped.auth.list_profiles_for_principal(f"usr_{other.id}")
             seen_contexts = [p.context_id for p in (seen.data or [])]
@@ -233,7 +245,7 @@ def test_context_directory_read_gates_cross_context_principal_lookup(client, ctx
             support.try_cleanup("probe key", lambda: client.auth.revoke_scoped_key(key_id))
 
         # Positive: + context-directory-read sees EVERY context.
-        scoped2, key_id2 = _mint_capable_key(client, ctx, caller.id, ["profiles:r"], ["context-directory-read"])
+        scoped2, key_id2 = _mint_capable_key(client, ctx, with_capability.id, ["profiles:r"], ["context-directory-read"])
         try:
             seen2 = scoped2.auth.list_profiles_for_principal(f"usr_{other.id}")
             seen_contexts2 = [p.context_id for p in (seen2.data or [])]
@@ -242,8 +254,6 @@ def test_context_directory_read_gates_cross_context_principal_lookup(client, ctx
         finally:
             support.try_cleanup("probe key 2", lambda: client.auth.revoke_scoped_key(key_id2))
     finally:
-        support.try_cleanup("caller profile", lambda: client.auth.delete_access_profile(ctx, f"usr_{caller.id}"))
-        support.try_cleanup("caller user", lambda: client.identity.delete_user(caller.id))
         support.try_cleanup("other profile A", lambda: client.auth.delete_access_profile(ctx, f"usr_{other.id}"))
         support.try_cleanup("other profile B", lambda: client.auth.delete_access_profile(ctx_b, f"usr_{other.id}"))
         support.try_cleanup("other user", lambda: client.identity.delete_user(other.id))

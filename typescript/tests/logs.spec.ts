@@ -12,7 +12,7 @@
 import { VectrosClient } from '@vectros-ai/sdk';
 import { client } from '../src/client';
 import { rateLimitAwareFetch } from '../src/rateLimitFetch';
-import { uniqueTag, sleep, tryCleanup, withRateLimitRetry } from '../src/helpers';
+import { uniqueTag, sleep, tryCleanup, withRateLimitRetry, triggerRequest } from '../src/helpers';
 
 // getAdminLogs returns Record<string, unknown> in the SDK; this local
 // interface narrows the response shape for assertions.
@@ -25,9 +25,9 @@ interface AdminLogsResponse {
         keyId?: string;
         durationMs?: number;
         path?: string;
-        requestId?: string;   // 0.36.0: the single-call id, echoed in error bodies — quote it to support
-        errorCode?: string;   // 0.36.0: present on a failure rejected with a typed code
-        delegationChain?: string | null; // 0.40.0: present only under a delegate-mint-derived key
+        requestId?: string;   // the single-call id, echoed in error bodies — quote it to support
+        errorCode?: string;   // present on a failure rejected with a typed code
+        delegationChain?: string | null; // who delegated the calling key; null when nobody did
     }>;
     truncated: boolean;
     queryDurationMs: number;
@@ -171,7 +171,7 @@ describe('admin logs', () => {
         for (const entry of response.entries) {
             expect(entry.status).toBeGreaterThanOrEqual(400);
         }
-        // Every call carries a single-call `requestId` (0.36.0) — the id to quote
+        // Every call carries a single-call `requestId` — the id to quote
         // to support. Assert it is actually PRESENT on the seeded traffic, not
         // merely valid-when-present: a regression that stopped emitting it must
         // turn this red.
@@ -218,7 +218,7 @@ describe('admin logs', () => {
 
     test('resource filter accepts the identity surface (non-empty, all entities)', async () => {
         // Seeded by the identity-entity create in beforeAll. `entities` and
-        // `namespaces` are documented resource-filter values as of 0.36.0 (the
+        // `namespaces` are documented resource-filter values (the
         // `org`/`client` surfaces were folded into a single generic entity type,
         // so their traffic logs under `entities`; the legacy `orgs`/`clients`
         // filters remain accepted for older rows). Seeding real identity traffic
@@ -264,13 +264,13 @@ describe('admin logs', () => {
         });
         let triggerId: string | undefined;
         try {
-            const trigger = await client.triggers.createTrigger({ body: {
+            const trigger = await client.triggers.createTrigger(triggerRequest({ body: {
                 name: `smoke_logs_rule_${tag}`,
                 firingSource: { schemaId: triggerSchema.id!, event: 'CREATE' },
                 fields: [],
                 scriptRef: { name: scriptName, version: 'latest' },
                 scopes: [{ allowed_actions: ['records:r'] }],
-            } });
+            } }));
             triggerId = trigger.id!;
 
             const response = await pollLogs({ resource: 'triggers', limit: 50 });
@@ -341,7 +341,7 @@ describe('admin logs', () => {
         })).rejects.toMatchObject({ statusCode: 400 });
     });
 
-    // 0.40.0 — delegationChain: present on traffic from a delegate-minted key, and absent from
+    // delegationChain: present on traffic from a delegate-minted key, and absent from
     // ordinary (non-delegated) traffic.
     test('delegationChain is present on traffic from a delegate-minted key, and null on ordinary traffic', async () => {
         const ctx = ('dchain' + uniqueTag()).slice(0, 31);
@@ -398,8 +398,8 @@ describe('admin logs', () => {
 
             // Ordinary (non-delegated) traffic: plain root credential traffic, which was never
             // delegated to. Neither `delegatorKey` nor a key the delegator mints for itself work as
-            // an "ordinary" comparator: minting a key bound to a specific principal is itself a form
-            // of delegation and correctly carries a chain of its own, even for a self-bound mint.
+            // an "ordinary" comparator: the root key made `delegatorKey` for another principal, so it
+            // carries a delegation record, and a key it mints for itself carries the same record.
             // The one comparator that's unambiguously chain-free by construction is the root
             // credential's own traffic.
             const rootPing = (await client.auth.ping()) as { principalKeyId?: string };

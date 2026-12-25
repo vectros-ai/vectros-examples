@@ -4,25 +4,30 @@ import ai.vectros.VectrosApiClient;
 import ai.vectros.types.ChatMessage;
 import ai.vectros.types.ChatMessageRole;
 import ai.vectros.types.ChatStreamEvent;
+import ai.vectros.types.DocumentAskStreamEvent;
+import ai.vectros.types.DocumentRequest;
+import ai.vectros.types.DocumentRequestIndexMode;
 import ai.vectros.types.DoneEvent;
 import ai.vectros.types.RagSearch;
 import ai.vectros.types.RagSearchMode;
 import ai.vectros.types.RagStreamEvent;
 import ai.vectros.types.ScopeRequest;
 import ai.vectros.resources.inference.requests.ChatRequest;
+import ai.vectros.resources.inference.requests.DocumentAskRequest;
 import ai.vectros.resources.inference.requests.RagRequest;
 import ai.vectros.resources.auth.requests.TokenRequest;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * POST /v1/chat streaming inference plus a RAG round-trip. Verifies the streamed
- * event sequence (content_delta+ then exactly one done), the split-billing fields
- * on the done payload, and
- * scope enforcement. The Fern Java SDK exposes streaming as an Iterable of
+ * POST /v1/chat streaming inference, plus one answer each from POST /v1/rag and
+ * POST /v1/documents/{id}/ask, both read to the end of the stream. Verifies the
+ * streamed event sequence (content_delta+ then exactly one done, which is the last
+ * event), the split-billing fields on the done payload, and scope enforcement. The Fern Java SDK exposes streaming as an Iterable of
  * discriminated-union events (Stream.fromSseWithEventDiscrimination).
  */
 class ChatSmokeTest {
@@ -100,23 +105,73 @@ class ChatSmokeTest {
 
     @Test
     void ragRoundTrip() {
-        int deltas = 0, dones = 0, errors = 0;
+        List<RagStreamEvent> events = new ArrayList<>();
         for (RagStreamEvent e : Smoke.live().inference().ragInference(RagRequest.builder()
                 .query("What is a smoke test?")
                 .search(RagSearch.builder().mode(RagSearchMode.HYBRID).limit(3).build())
                 // The default model reasons before it answers and that counts against maxTokens: leave room for the text.
                 .maxTokens(512).build())) {
-            if (e.isContentDelta()) deltas++;
-            else if (e.isDone()) dones++;
-            else if (e.isError()) errors++;
+            events.add(e);
         }
-        assertEquals(0, errors);
-        assertEquals(1, dones);
-        assertTrue(deltas > 0, "RAG must stream at least one content_delta");
+        assertTrue(events.stream().noneMatch(RagStreamEvent::isError));
+        // search_results is sent even when the search found nothing, and before any text
+        assertEquals(1, events.stream().filter(RagStreamEvent::isSearchResults).count());
+        int firstDelta = firstIndex(events, RagStreamEvent::isContentDelta);
+        assertTrue(firstDelta >= 0, "RAG must stream at least one content_delta");
+        assertTrue(firstIndex(events, RagStreamEvent::isSearchResults) < firstDelta);
+        assertEquals(events.size() - 1, firstIndex(events, RagStreamEvent::isDone), "done is the last event, and there is one");
+    }
+
+    @Test
+    void documentAskStreamsTheAnswerToItsEnd() {
+        VectrosApiClient api = Smoke.live();
+        String docId = api.documents().ingestDocument(DocumentRequest.builder()
+            .title("Document ask " + Smoke.uniqueTag())
+            .text("The Quillmere archive is opened only by its two wardens together, and every opening is written in the warden ledger.")
+            .indexMode(DocumentRequestIndexMode.TEXT).build()).getId().orElseThrow();
+        try {
+            waitUntilIndexed(api, docId);
+            List<DocumentAskStreamEvent> events = new ArrayList<>();
+            for (DocumentAskStreamEvent e : api.inference().documentAsk(docId, DocumentAskRequest.builder()
+                    .prompt("Who must be present to open the archive?")
+                    // The default model reasons before it answers and that counts against maxTokens: leave room for the text.
+                    .maxTokens(512).build())) {
+                events.add(e);
+            }
+            assertTrue(events.stream().noneMatch(DocumentAskStreamEvent::isError));
+            int context = firstIndex(events, DocumentAskStreamEvent::isDocumentContext);
+            int firstDelta = firstIndex(events, DocumentAskStreamEvent::isContentDelta);
+            assertTrue(context >= 0, "expected a document_context event");
+            assertEquals(docId, events.get(context).getDocumentContext().get().getDocumentId());
+            assertTrue(firstDelta > context, "expected content_delta events after document_context");
+            assertEquals(events.size() - 1, firstIndex(events, DocumentAskStreamEvent::isDone), "done is the last event, and there is one");
+        } finally {
+            try {
+                api.documents().deleteDocument(docId);
+            } catch (RuntimeException e) {
+                System.err.println("cleanup: could not delete document " + docId + ": " + e.getMessage());
+            }
+        }
+    }
+
+    private static void waitUntilIndexed(VectrosApiClient api, String docId) {
+        String status = "";
+        for (int i = 0; i < 45; i++) {
+            status = api.documents().getDocument(docId).getIndexStatus().map(Object::toString).orElse("");
+            if ("INDEXED".equals(status)) return;
+            if ("FAILED".equals(status)) fail("document " + docId + " reached FAILED during indexing");
+            Smoke.sleep(2000);
+        }
+        fail("document " + docId + " did not reach INDEXED in time; last status: " + status);
+    }
+
+    private static <T> int firstIndex(List<T> events, java.util.function.Predicate<T> p) {
+        for (int i = 0; i < events.size(); i++) if (p.test(events.get(i))) return i;
+        return -1;
     }
 
     private static List<ChatStreamEvent> collect(Iterable<ChatStreamEvent> it) {
-        var l = new java.util.ArrayList<ChatStreamEvent>();
+        var l = new ArrayList<ChatStreamEvent>();
         for (ChatStreamEvent e : it) l.add(e);
         return l;
     }

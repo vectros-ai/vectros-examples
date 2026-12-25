@@ -116,7 +116,7 @@ describe('usage', () => {
     });
 
     test('version history has its own storage section, and the search index reports its vectors', async () => {
-        // API 0.53.0 or later: version history is reported in `history` (on the account, each environment and each context) on two
+        // version history is reported in `history` (on the account, each environment and each context) on two
         // storage lines, and `records.auditStorageBytes` is gone. Each storage line is bytes plus the month's estimate.
         const usage = (await client.auth.getUsage()) as unknown as {
             history?: Record<string, StorageLine>;
@@ -134,7 +134,7 @@ describe('usage', () => {
 
     test('credits report where requests stop, the included credits and the overage', async () => {
         // An account-wide key (not confined to an app context), so all three are reported: `overage` is a whole number of credits, and
-        // with a monthly limit the stop level is at least that limit (equal without overage). API 0.50.0 or later.
+        // with a monthly limit the stop level is at least that limit (equal without overage).
         const { credits } = (await client.auth.getUsage()) as unknown as UsageReport;
         expect(Number.isInteger(credits.overage)).toBe(true);
         expect(credits.overage).toBeGreaterThanOrEqual(0);
@@ -248,7 +248,7 @@ describe('usage', () => {
     });
 
     // -------------------------------------------------------------------
-    // 0.40.0 — GET /v1/usage context-confined narrowing: a token confined
+    // GET /v1/usage context-confined narrowing: a token confined
     // to one app context sees a `contexts` breakdown restricted to that
     // context, and naming a DIFFERENT context via ?contextId= is refused.
     // -------------------------------------------------------------------

@@ -21,7 +21,7 @@ import org.junit.jupiter.api.TestInstance;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * 0.40.0: {@code delegationChain} on GET /v1/admin/logs entries -- present on
+ * {@code delegationChain} on GET /v1/admin/logs entries -- present on
  * traffic from a delegate-minted key, null on ordinary traffic. The
  * Java-language analogue of the single {@code delegationChain} test in
  * logs.spec.ts (the rest of that file's filter/pagination coverage is not

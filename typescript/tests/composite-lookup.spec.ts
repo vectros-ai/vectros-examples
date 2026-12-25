@@ -1,5 +1,5 @@
 /**
- * composite-lookup.spec.ts — SDK 0.38.0's headline feature: a lookup declared
+ * composite-lookup.spec.ts — a lookup declared
  * over SEVERAL fields at once (`fieldNames`, in place of the single-field
  * `fieldName`), queried with a comma-joined `field` plus the new `values`
  * parameter. This is the reference example for the feature — the fullest
@@ -30,7 +30,7 @@
  *      plain array in the JSON body rather than a repeated query parameter,
  *      so it has no encoding ambiguity of its own — shown here for parity
  *      with the GET form.
- *   5. `sortFrom`/`sortTo` (also new in 0.38.0) narrow a lookup to a window of
+ *   5. `sortFrom`/`sortTo` narrow a lookup to a window of
  *      the sort key's own units — but only on a FULLY specified tuple, since
  *      the ordering is continuous only within one exact combination.
  */

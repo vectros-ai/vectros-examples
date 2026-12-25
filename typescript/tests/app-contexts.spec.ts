@@ -24,7 +24,9 @@
  */
 import { client, getScopedClient } from '../src/client';
 import type { VectrosClient } from '@vectros-ai/sdk';
-import { uniqueTag, tryCleanup, sleep, SKIP_SLOW, withRateLimitRetry, AUDIT_ERASE_WRITER_WINDOW_MS } from '../src/helpers';
+import { createHash } from 'crypto';
+import { rateLimitAwareFetch, withRateLimitListener } from '../src/rateLimitFetch';
+import { uniqueTag, tryCleanup, sleep, SKIP_SLOW, withRateLimitRetry, AUDIT_ERASE_WRITER_WINDOW_MS, canonicalJson } from '../src/helpers';
 
 interface MintedToken { token: string; expiresAt: number; }
 
@@ -34,13 +36,33 @@ interface MintedToken { token: string; expiresAt: number; }
  * minutes; the row then stays until the audit history of that data is
  * confirmed erased, which for data written moments before (as here) takes
  * the whole audit-erase writer window (`AUDIT_ERASE_WRITER_WINDOW_MS`).
- * Measured on staging: 17 minutes from the delete to the row's removal.
+ * Measured: 17 minutes from the delete to the row's removal.
  * The budget is that window plus 6 minutes for the drain and the
  * confirmation checks, which run about every 2 minutes. The Jest per-test
  * timeout on that test is DERIVED from this constant (+ margin for everything
  * before it), rather than a second hand-synced number, so the two can't drift.
  */
 const CONTEXT_GONE_TIMEOUT_MS = AUDIT_ERASE_WRITER_WINDOW_MS + 6 * 60_000;
+
+/**
+ * Budget for each per-row drain poll (a record, folder, document, schema, role
+ * or access profile of the deleted context reading 404). Most rows drain within
+ * seconds, but the drain is a background cascade on a shared environment and
+ * can take minutes. The budget is the same 6 minutes that
+ * `CONTEXT_GONE_TIMEOUT_MS` allows beyond the audit-erase window. A row still
+ * present after it fails with the row's label, the budget and the elapsed time.
+ */
+const ROW_DRAIN_TIMEOUT_MS = 6 * 60_000;
+
+/**
+ * Time a poll may add to its own deadline by waiting out 429s (each wait
+ * extends that poll's deadline), counted into the Jest timeout so the poll's
+ * own labelled failure, not Jest's, ends a slow run.
+ */
+const RATE_LIMIT_ALLOWANCE_MS = 4 * 60_000;
+
+/** How long a destroyed context's deletion certificate may take to read 200 once its row is gone. */
+const CERTIFICATE_TIMEOUT_MS = 60_000;
 
 /** Base API URL with any trailing slash trimmed (matches src/client env). */
 function baseUrl(): string {
@@ -91,9 +113,30 @@ async function pollUntilLeftActive(
 }
 
 /**
+ * Reads a deleted context's deletion certificate with the root key (raw, so the copy is exactly what a client holds),
+ * polling while it answers 404 (not yet issued) up to `timeoutMs`; any other status fails at once. A 429 is paid
+ * inside `rateLimitAwareFetch`, and the deadline is extended by exactly what was paid, like the other polls here.
+ */
+async function pollDeletionCertificate(contextId: string, timeoutMs: number): Promise<Record<string, unknown>> {
+    let deadline = Date.now() + timeoutMs;
+    for (;;) {
+        const resp = await withRateLimitListener((waitedMs) => { deadline += waitedMs; }, () =>
+            rateLimitAwareFetch(`${baseUrl()}/v1/app-contexts/${encodeURIComponent(contextId)}/deletion-certificate`, {
+                headers: { Authorization: `Bearer ${process.env.VECTROS_API_KEY}` },
+            }));
+        if (resp.status === 200) return (await resp.json()) as Record<string, unknown>;
+        if (resp.status !== 404 || Date.now() > deadline) {
+            throw new Error(`deletion certificate for ${contextId}: ${resp.status} ${(await resp.text()).slice(0, 300)}`);
+        }
+        await sleep(5_000);
+    }
+}
+
+/**
  * Poll a by-id read until it 404s — the proof the delete actually REMOVED that
  * row, not merely flipped the context to `purging`. The drain runs in the
- * background once the delete is accepted and completes within a few seconds.
+ * background once the delete is accepted; it usually completes within seconds,
+ * but can take minutes (see `ROW_DRAIN_TIMEOUT_MS`, the default budget).
  * getRecord/getFolder/getDocument/getSchema return a row only if it still
  * exists — they are not suppressed while the context is purging (the context
  * itself keeps reading back as `purging`) — so a 404 here means the row is
@@ -102,8 +145,8 @@ async function pollUntilLeftActive(
  * Also used for the app-context ROW ITSELF (pass `() =>
  * tenantClient.auth.getAppContext({contextId})`, `CONTEXT_GONE_TIMEOUT_MS`) —
  * the full teardown convergence, one level past a per-row check. Teardown is
- * asynchronous and completes in several sequential steps, about 3 minutes
- * end-to-end from an accepted delete to a 404, hence the wide default margin.
+ * asynchronous and completes in several sequential steps; the context row
+ * 404s only after the audit-erase window (see `CONTEXT_GONE_TIMEOUT_MS`).
  *
  * Tolerates up to `maxTransientErrors` consecutive 429/502/503/504s before
  * giving up — a genuinely transient infra blip over a poll window that can
@@ -114,12 +157,13 @@ async function pollUntilLeftActive(
 async function pollUntilGone(
     read: () => Promise<unknown>,
     label: string,
-    timeoutMs = 60_000,
+    timeoutMs = ROW_DRAIN_TIMEOUT_MS,
     intervalMs = 2_000,
     maxTransientErrors = 5,
 ): Promise<void> {
     const TRANSIENT_STATUSES = new Set([429, 502, 503, 504]);
-    let deadline = Date.now() + timeoutMs;
+    const started = Date.now();
+    let deadline = started + timeoutMs;
     let transientErrors = 0;
     while (Date.now() < deadline) {
         try {
@@ -138,7 +182,10 @@ async function pollUntilGone(
         }
         await sleep(intervalMs);
     }
-    throw new Error(`${label} still present ${timeoutMs}ms after teardown — the drain cascade did not remove it`);
+    throw new Error(
+        `${label} still present ${Date.now() - started}ms after teardown (budget ${timeoutMs}ms, ` +
+        `plus any rate-limit wait) — the drain cascade did not remove it`,
+    );
 }
 
 /** A throwaway context + a confined `ssk_*` client bound to it. */
@@ -226,7 +273,7 @@ describe('app-contexts', () => {
             contextId,
             name: 'Smoke App Context',
             description: 'created by app-contexts.spec',
-            // companyName (0.42.0) — the DEPLOYER's own org display name, distinct from `name`
+            // companyName — the DEPLOYER's own org display name, distinct from `name`
             // (the app's own identity). Purely additive; optional on every request.
             companyName: 'Smoke Co',
         } });
@@ -333,13 +380,12 @@ describe('app-contexts', () => {
     // SLOW TEST — per-test Jest timeout override (3rd arg), well above the
     // suite's 180s default (jest.config.js). Jest's own per-test override is
     // the idiomatic mechanism here. About 17 minutes elapse from an accepted
-    // delete to the context row's 404 (CONTEXT_GONE_TIMEOUT_MS's own budget +
-    // margin for everything before it — the seed writes, the confirm-gate
-    // negatives, the per-row polls).
+    // delete to the context row's 404. The timeout is derived from the poll
+    // budgets (see the note at the end of this test).
     const liveTenantId = process.env.VECTROS_LIVE_TENANT_ID;
     (liveTenantId && !SKIP_SLOW ? test : test.skip)(
         'DELETE destroy-path: 202 + confirm gate + the cascade drains seeded data-plane AND access-plane content, ' +
-        'and the context row itself eventually 404s (SLOW — full teardown convergence, ~3min)',
+        'and the context row itself eventually 404s (SLOW — full teardown convergence, ~20min)',
         async () => {
         const rootKey = process.env.VECTROS_API_KEY!;
         const ctx = await provisionConfinedContext(liveTenantId!);
@@ -411,7 +457,8 @@ describe('app-contexts', () => {
             expect(['purging', 'deleted']).toContain(terminal);
 
             // … and — the crux — the delete ACTUALLY REMOVES the seeded content:
-            // every row 404s within seconds. This, not the status flip, is the
+            // every row 404s (usually within seconds; the budget is
+            // ROW_DRAIN_TIMEOUT_MS). This, not the status flip, is the
             // proof the delete erased real data. Both DATA-model rows (already
             // covered) AND the ACCESS-model rows (the registry loop's other
             // half) must drain — an undrained role or access profile is
@@ -444,6 +491,15 @@ describe('app-contexts', () => {
                 CONTEXT_GONE_TIMEOUT_MS,
                 5_000,
             );
+
+            // the completed deletion has a certificate, read by the root key, whose fingerprint is the
+            // SHA-256 of its canonical JSON (RFC 8785) without the `fingerprint` member, so a client can recompute it from its own copy.
+            // It is written as the deletion completes; a short poll covers a read that lands a moment before.
+            const certificate = await pollDeletionCertificate(contextId, CERTIFICATE_TIMEOUT_MS);
+            expect(certificate).toMatchObject({ kind: 'context_deletion', contextId, fingerprintAlgorithm: 'SHA-256' });
+            const { fingerprint, ...rest } = certificate;
+            expect(fingerprint).toMatch(/^[0-9a-f]{64}$/);
+            expect(createHash('sha256').update(canonicalJson(rest), 'utf8').digest('hex')).toBe(fingerprint);
         } catch (err) {
             // If we never reached a successful teardown, the throwaway context +
             // its seeding key are still live — revoke + cascade-delete them.
@@ -459,9 +515,13 @@ describe('app-contexts', () => {
         // only the tenant-level user (not context-scoped) remains to clean up.
         await tryCleanup('delete user', () => client.identity.deleteUser({ id: ctx.userId }));
     // 3rd-arg Jest per-test timeout — see the SLOW TEST note above. Derived from
-    // CONTEXT_GONE_TIMEOUT_MS (the poll's own budget) + 60s margin for everything
-    // else in the test (seed writes, confirm-gate negatives, the six now-
-    // parallel per-row polls) — a computed relationship, not a second
-    // hand-synced magic number that could silently drift from the poll's own.
-    }, CONTEXT_GONE_TIMEOUT_MS + 60_000);
+    // the three poll budgets that run one after the other (the six parallel
+    // per-row polls, ROW_DRAIN_TIMEOUT_MS, then the context row's own,
+    // CONTEXT_GONE_TIMEOUT_MS, then the deletion certificate's,
+    // CERTIFICATE_TIMEOUT_MS), plus RATE_LIMIT_ALLOWANCE_MS for 429 waits that
+    // extend a poll's deadline, plus 60s for everything else in the test (seed
+    // writes, confirm-gate negatives, the wait for the status to leave active,
+    // the user cleanup): a computed relationship, not a second hand-synced
+    // number that could drift from the polls'.
+    }, ROW_DRAIN_TIMEOUT_MS + CONTEXT_GONE_TIMEOUT_MS + CERTIFICATE_TIMEOUT_MS + RATE_LIMIT_ALLOWANCE_MS + 60_000);
 });

@@ -1,8 +1,8 @@
 /**
- * namespaces.spec.ts — 0.40.0: namespace placement and namespace membership.
+ * namespaces.spec.ts — namespace placement and namespace membership.
  *
- * A namespace registration now declares WHERE its entities live — tenant-wide
- * (the pre-0.40.0 default, shared by every app context) or context-owned (via
+ * A namespace registration declares WHERE its entities live — tenant-wide
+ * (the default, shared by every app context) or context-owned (via
  * `?contextId=` at registration, fixed forever after) — and, separately,
  * WHERE its membership lives, resolved fresh on every request via
  * `${{ member.scope.<namespace> }}` / `${{ member.scope.<namespace>:<level> }}`
@@ -17,6 +17,7 @@
  * root-key path, which is unaffected by the confinement rule and is the path
  * every other namespace test in this file uses.
  */
+import type { Vectros } from '@vectros-ai/sdk';
 import { client, getScopedClient } from '../src/client';
 import { uniqueTag, tryCleanup, sleep, withRateLimitRetry } from '../src/helpers';
 
@@ -143,7 +144,7 @@ describe('namespaces', () => {
             }
         });
 
-        // 0.40.0 — GET /v1/entities/{namespace}/{id}/versions shares the SAME
+        // GET /v1/entities/{namespace}/{id}/versions shares the SAME
         // ?contextId= confinement as every other entity sub-route, but was
         // never itself exercised — only create/get/delete were.
         test("GET .../versions honors ?contextId= confinement identically to get/delete", async () => {
@@ -480,12 +481,9 @@ describe('namespaces', () => {
                         roleId, name: 'undeclared level probe',
                         scopes: [{
                             allowed_actions: ['records:r'],
-                            // The SDK types ScopeClause.data_scope as Record<string, Record<string,
-                            // unknown>> (a generic-object fallback, not the array-valued shape the
-                            // wire actually expects — same array-of-strings shape ScopeRequest.dataScope
-                            // is correctly typed for). Cast at the boundary, matching this suite's
-                            // established pattern for SDK type imprecision.
-                            data_scope: { [`scope:${namespace}`]: [`\${{ member.scope.${namespace}:not-a-declared-level }}`] } as unknown as Record<string, Record<string, unknown>>,
+                            // SDKs before 1.0.0 type ScopeClause.data_scope values as objects; the wire takes lists.
+                            // Cast to the SDK's own type, so this compiles on both.
+                            data_scope: { [`scope:${namespace}`]: [`\${{ member.scope.${namespace}:not-a-declared-level }}`] } as unknown as Vectros.ScopeClause['data_scope'],
                         }],
                     },
                 })).rejects.toMatchObject({ statusCode: 400 });
@@ -496,7 +494,7 @@ describe('namespaces', () => {
                         roleId: declaredRoleId, name: 'declared level control',
                         scopes: [{
                             allowed_actions: ['records:r'],
-                            data_scope: { [`scope:${declaredNamespace}`]: [`\${{ member.scope.${declaredNamespace}:viewer }}`] } as unknown as Record<string, Record<string, unknown>>,
+                            data_scope: { [`scope:${declaredNamespace}`]: [`\${{ member.scope.${declaredNamespace}:viewer }}`] } as unknown as Vectros.ScopeClause['data_scope'],
                         }],
                     },
                 });

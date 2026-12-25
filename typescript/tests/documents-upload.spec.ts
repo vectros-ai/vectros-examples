@@ -288,7 +288,7 @@ describe('documents (upload)', () => {
     }
 
     test('an untyped upload without size is refused with SIZE_REQUIRED before any document is made', async () => {
-        // `size` (the exact length in bytes) is required for every upload. API 0.51.0 or later. The request is cast because the
+        // `size` (the exact length in bytes) is required for every upload. The request is cast because the
         // SDK's own type requires `size`: this sends what a client that leaves it out would send.
         const externalId = `no-size-${uniqueTag()}`;
         const request = { fileName: `${uniqueTag()}.pdf`, fileType: 'application/pdf', indexMode: 'HYBRID', userId, externalId,
@@ -304,7 +304,7 @@ describe('documents (upload)', () => {
 
     test('a fileType that is not a media type (type/subtype) is refused before any document is made', async () => {
         // `pdf` was once stored as given; the field takes a media type (`application/pdf`), or is left out and inferred from
-        // `fileName`. API 0.50.0 or later.
+        // `fileName`.
         const refused = await expectReject(
             // `size` is sent so the refusal under test is the fileType, not a missing size
             client.documents.uploadDocument({ fileName: `${uniqueTag()}.pdf`, fileType: 'pdf', indexMode: 'HYBRID', userId, size: 1 }),

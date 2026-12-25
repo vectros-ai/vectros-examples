@@ -175,7 +175,7 @@ class IssuersTokenExchangeSmokeTest {
             List<String> listedIds = new java.util.ArrayList<>();
             String cursor = null;
             do {
-                var reqBuilder = ListIssuersRequest.builder().limit(100L);
+                var reqBuilder = ListIssuersRequest.builder().limit(100);
                 if (cursor != null) reqBuilder.startFrom(cursor);
                 IssuerPage page = Smoke.live().auth().listIssuers(reqBuilder.build());
                 page.getData().orElseThrow().forEach(i -> listedIds.add(i.getIssuerId().orElse(null)));

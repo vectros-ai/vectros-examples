@@ -6,18 +6,20 @@
  *   - the manifest names this export and this context, says `complete: true`, and counts exactly the records the test wrote;
  *   - the volume's size is the one the API and the manifest report;
  *   - every manifest entry in that volume is in the tar with the SHA-256 the manifest gives;
+ *   - a document created from text has its text in the archive, under `text/`;
  *   - the records' NDJSON holds the test's rows, with the sensitive field masked (the request did not ask to reveal it).
  *
  * SAFETY: `contextScope` names only a context this test creates, so the export reads nothing else of the shared account; the context
  * is removed afterwards. Requires a ROOT api key (the export routes refuse a scoped credential).
  *
  * LIMITS: one tenant or context export runs at a time in each environment and the plan allows each environment a few a day; a subject
- * export runs one at a time per person and counts against its own daily number. A `409 export_already_running` means another export
- * of this account is in flight (a concurrent run of this spec); a `429 export_daily_limit` means the day's exports are used up. Both
+ * export runs one at a time per person and counts against its own daily number. A `409 EXPORT_ALREADY_RUNNING` means another export
+ * of this account is in flight (a concurrent run of this spec); a `429 EXPORT_DAILY_LIMIT` means the day's exports are used up. Both
  * fail the test with that message rather than passing on nothing.
  *
  * SLOW: an export is an asynchronous job (minutes); `SMOKE_SKIP_SLOW=true` skips it.
  */
+import type { Vectros } from '@vectros-ai/sdk';
 import { createHash } from 'crypto';
 import { gunzipSync } from 'zlib';
 import { client, getScopedClient } from '../src/client';
@@ -48,6 +50,10 @@ interface Manifest {
     entries?: ManifestEntry[];
     unreadableFiles?: unknown[];
     maskedFields?: Array<{ context?: string; schemaId?: string; typeName?: string; fields?: string[] }>;
+    excludedFromPersonExport?: {
+        overridden?: boolean;
+        items?: Array<{ context?: string; source?: string; setting?: string; schemaId?: string; typeName?: string; count?: number }>;
+    };
 }
 
 /** Budget for the export to reach a terminal status: a context this small exports in well under a minute once a worker picks it up. */
@@ -112,7 +118,7 @@ describe('data export', () => {
 
         // An identity-less token confined to the new context (no owner stamped) seeds its schema and rows.
         const bootstrap = (await client.auth.mintToken({
-            contextId: ctxId, scope: { allowedActions: ['schemas:c', 'schemas:r', 'records:c', 'records:r'] },
+            contextId: ctxId, scope: { allowedActions: ['schemas:c', 'schemas:r', 'records:c', 'records:r', 'documents:c', 'documents:r'] },
         })) as MintedToken;
         const ctxApi = getScopedClient(bootstrap.token);
 
@@ -132,6 +138,9 @@ describe('data export', () => {
             } });
             written.push(r.id!);
         }
+        // a document created from text: its text is not on the exported row, so the archive carries it as a file of its own
+        const text = `A note exported with its text: Grüße, 本文 (${uniqueTag()})`;
+        const doc = await ctxApi.documents.ingestDocument({ body: { title: 'Export Probe Note', text, indexMode: 'NONE' } });
 
         let submitted: ExportResponse;
         try {
@@ -181,6 +190,11 @@ describe('data export', () => {
             expect(createHash('sha256').update(content!).digest('hex')).toBe(e.sha256);
         }
 
+        // the text document: one entry of its own, holding exactly the text it was created from
+        const texts = inVolume.filter((e) => e.kind === 'text');
+        expect(texts.map((e) => e.path)).toEqual([`text/${ctxId}/${doc.id}.txt`]);
+        expect(files.get(texts[0].path!)!.toString('utf8')).toBe(text);
+
         // the records themselves: this test's three rows, the sensitive value masked
         const rows: Array<Record<string, unknown>> = [];
         for (const e of inVolume.filter((x) => x.source === 'records' && x.context === ctxId)) {
@@ -209,9 +223,9 @@ describe('data export', () => {
             principalId: `usr_${subject.id}`,
             scopes: [
                 { allowed_actions: ['records:c', 'records:r', 'schemas:r'],
-                    data_scope: { userId: [subject.id!] } as unknown as Record<string, Record<string, unknown>> },
+                    data_scope: { userId: [subject.id!] } as unknown as Vectros.ScopeClause['data_scope'] },
                 { allowed_actions: ['records:c'],
-                    data_scope: { userId: [subject.id!], 'scope:org': [org.id!] } as unknown as Record<string, Record<string, unknown>> },
+                    data_scope: { userId: [subject.id!], 'scope:org': [org.id!] } as unknown as Vectros.ScopeClause['data_scope'] },
             ],
         } });
         const minted = await client.auth.createScopedKey({
@@ -231,12 +245,28 @@ describe('data export', () => {
         const shared = await subjectApi.records.createRecord({ body: {
             typeName: recordType, schemaId: schema.id!, payload: { note: 'shared with org' }, scopes: [`org:${org.id}`],
         } });
-        // a row of nobody in the same context: must not be in the person's export
-        const notTheirs = await ownerlessApi.records.createRecord({ body: {
-            typeName: recordType, schemaId: schema.id!, payload: { note: 'not the subject\'s' },
-        } });
-
+        // created inside the try, so a failure part-way still cleans up what was made
+        const excludedType = `smoke_export_excl_${uniqueTag()}`;
+        let excludedSchemaId: string | undefined;
+        let excludedRowId: string | undefined;
+        let notTheirsId: string | undefined;
         try {
+            // a type the account leaves out of a person's export: the subject's row of it is counted, not exported
+            excludedSchemaId = (await ownerlessApi.schemas.createSchema({ body: {
+                typeName: excludedType, displayName: 'Excluded From Person Export', indexMode: 'NONE', allowedSurfaces: ['record'],
+                fields: [{ fieldId: 'note', fieldType: 'string', required: false }],
+            } })).id!;
+            // setting it needs the root key (or the provisioning capability); the context's own token is refused
+            await client.schemas.updateSchema({ id: excludedSchemaId,
+                body: { excludeFromPersonExport: true } as Parameters<typeof client.schemas.updateSchema>[0]['body'] });
+            excludedRowId = (await subjectApi.records.createRecord({ body: {
+                typeName: excludedType, schemaId: excludedSchemaId, payload: { note: 'left out on purpose' },
+            } })).id!;
+            // a row of nobody in the same context: must not be in the person's export
+            notTheirsId = (await ownerlessApi.records.createRecord({ body: {
+                typeName: recordType, schemaId: schema.id!, payload: { note: 'not the subject\'s' },
+            } })).id!;
+
             let submitted: ExportResponse;
             try {
                 submitted = (await client.compliance.createExport({
@@ -275,13 +305,21 @@ describe('data export', () => {
                 }
             }
             expect(rows.map((r) => r.id).sort()).toEqual([sole.id, shared.id].sort());
-            expect(rows.map((r) => r.id)).not.toContain(notTheirs.id);
+            expect(rows.map((r) => r.id)).not.toContain(notTheirsId);
+            expect(rows.map((r) => r.id)).not.toContain(excludedRowId);
+            // the manifest names the type left out, with its count, and the export stays complete
+            expect(manifest.excludedFromPersonExport?.overridden).toBe(false);
+            expect(manifest.excludedFromPersonExport?.items).toEqual([
+                { context: ctxId, source: 'records', setting: 'schema', schemaId: excludedSchemaId, typeName: excludedType, count: 1 },
+            ]);
             expect(identity.map((r) => r.id)).toEqual([subject.id]);
         } finally {
             await tryCleanup('sole record', () => client.records.deleteRecord({ id: sole.id! }));
             await tryCleanup('shared record', () => client.records.deleteRecord({ id: shared.id! }));
-            await tryCleanup('ownerless record', () => client.records.deleteRecord({ id: notTheirs.id! }));
+            if (notTheirsId) await tryCleanup('ownerless record', () => client.records.deleteRecord({ id: notTheirsId! }));
+            if (excludedRowId) await tryCleanup('excluded record', () => client.records.deleteRecord({ id: excludedRowId! }));
             await tryCleanup('schema', () => client.schemas.deleteSchema({ id: schema.id! }));
+            if (excludedSchemaId) await tryCleanup('excluded schema', () => client.schemas.deleteSchema({ id: excludedSchemaId! }));
             await tryCleanup('subject user', () => client.identity.deleteUser({ id: subject.id! }));
             await tryCleanup('org entity', () => client.identity.deleteEntity({ namespace: 'org', id: org.id! }));
             if (minted.keyId) await tryCleanup('subject key', () => client.auth.revokeScopedKey({ keyId: minted.keyId! }));
@@ -293,6 +331,64 @@ describe('data export', () => {
     test('a subject export of an unknown person is refused', async () => {
         await expect(client.compliance.createExport({ scope: 'subject', subjectType: 'user', externalId: 'nobody-' + uniqueTag() }))
             .rejects.toMatchObject({ statusCode: 400 });
+    });
+
+    // includeTypes is checked before any export is created, so these spend none of the day's exports
+    type CreateExportBody = Parameters<typeof client.compliance.createExport>[0];
+    interface Refusal { statusCode?: number; body?: { errorCode?: string; types?: string[] } }
+    async function refusal(body: Record<string, unknown>): Promise<Refusal> {
+        try {
+            await client.compliance.createExport(body as CreateExportBody);
+        } catch (e) {
+            return e as Refusal;
+        }
+        throw new Error('the export was accepted; expected a 400');
+    }
+
+    test('includeTypes: an empty list, a malformed name and more than 50 names are refused', async () => {
+        for (const includeTypes of [[], ['not a type name'], Array.from({ length: 51 }, (_, i) => `t${i}`)]) {
+            expect((await refusal({ scope: 'tenant', includeTypes })).statusCode).toBe(400);
+        }
+    });
+
+    test('includeTypes: a type no exported context has is refused, and named', async () => {
+        const ctxId = ('exporttypes' + uniqueTag()).slice(0, 31);
+        contextsToRemove.push(ctxId);
+        await client.auth.createAppContext({ body: { contextId: ctxId, name: 'data-export spec (types)' } });
+        const missing = `smoke_no_such_type_${uniqueTag()}`;
+        const r = await refusal({ scope: 'tenant', contextScope: [ctxId], includeTypes: [missing] });
+        expect(r.statusCode).toBe(400);
+        expect(r.body?.errorCode).toBe('EXPORT_TYPE_UNKNOWN');
+        expect(r.body?.types).toEqual([missing]);
+    });
+
+    test('includeTypes: on a subject export, a type excluded from person exports is refused unless overridden', async () => {
+        const ctxId = ('exporttypex' + uniqueTag()).slice(0, 31);
+        contextsToRemove.push(ctxId);
+        await client.auth.createAppContext({ body: { contextId: ctxId, name: 'data-export spec (excluded type)' } });
+        const subject = await client.identity.createUser({ body: { externalId: 'export-types-' + uniqueTag() } });
+        const bootstrap = (await client.auth.mintToken({
+            contextId: ctxId, scope: { allowedActions: ['schemas:c', 'schemas:r'] },
+        })) as MintedToken;
+        const excludedType = `smoke_export_typex_${uniqueTag()}`;
+        let schemaId: string | undefined;
+        try {
+            schemaId = (await getScopedClient(bootstrap.token).schemas.createSchema({ body: {
+                typeName: excludedType, displayName: 'Excluded Type Probe', indexMode: 'NONE', allowedSurfaces: ['record'],
+                fields: [{ fieldId: 'note', fieldType: 'string', required: false }],
+            } })).id!;
+            await client.schemas.updateSchema({ id: schemaId,
+                body: { excludeFromPersonExport: true } as Parameters<typeof client.schemas.updateSchema>[0]['body'] });
+            const r = await refusal({
+                scope: 'subject', subjectType: 'user', externalId: subject.externalId!, contextScope: [ctxId], includeTypes: [excludedType],
+            });
+            expect(r.statusCode).toBe(400);
+            expect(r.body?.errorCode).toBe('EXPORT_TYPE_EXCLUDED');
+            expect(r.body?.types).toEqual([excludedType]);
+        } finally {
+            if (schemaId) await tryCleanup('excluded schema', () => client.schemas.deleteSchema({ id: schemaId! }));
+            await tryCleanup('subject user', () => client.identity.deleteUser({ id: subject.id! }));
+        }
     });
 
     test('a request for version history is refused', async () => {

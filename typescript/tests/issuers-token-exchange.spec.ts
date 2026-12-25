@@ -354,7 +354,7 @@ describe('issuers + token exchange', () => {
             }), 400);
         });
 
-        // 0.44.0 — an on-path attacker who can substitute a plaintext fetch's response could swap
+        // an on-path attacker who can substitute a plaintext fetch's response could swap
         // the signing keys this platform trusts for the issuer, so jwksUri is validated https://-only
         // at registration. Any host works here — this is refused at validation, before any real
         // fetch is ever attempted.
@@ -367,7 +367,7 @@ describe('issuers + token exchange', () => {
             }), 400);
         });
 
-        // 0.44.0 — userinfoUri carries the presented token as a bearer credential, so the identical
+        // userinfoUri carries the presented token as a bearer credential, so the identical
         // plaintext-fetch exposure applies: an on-path attacker could both harvest that token and
         // control the response this platform trusts back. Reuses a real https:// jwksUri so this
         // proves userinfoUri's OWN validation, not a jwksUri rejection landing first.
@@ -381,7 +381,7 @@ describe('issuers + token exchange', () => {
             }), 400);
         });
 
-        // 0.44.0 — restrictedToDomain's full contract (domain-scoped uniqueness + `hd`-claim matching
+        // restrictedToDomain's full contract (domain-scoped uniqueness + `hd`-claim matching
         // at exchange time) needs a real DNS-TXT-verified domain via the separate, owner-authenticated
         // developer-portal flow, which this suite cannot construct. What IS reachable here: an
         // unverified domain name is refused outright, before any of that domain-scoped machinery
@@ -420,7 +420,7 @@ describe('issuers + token exchange', () => {
             }
         });
 
-        // 0.50.0 — acceptedIdTokenClientIds: the client ids (an OAuth application's id) whose ID tokens the self-erasure proof check accepts besides the
+        // acceptedIdTokenClientIds: the client ids (an OAuth application's id) whose ID tokens the self-erasure proof check accepts besides the
         // registration's own `audience`. Registered through raw HTTP: the installed SDK build may not model the field yet. Only the registration's
         // contract is reachable here (a proof check needs a token from a real IdP): the list is stored and read back, and the format rules refuse
         // a list over ten entries, a blank entry and a duplicate before anything is stored.
@@ -459,7 +459,7 @@ describe('issuers + token exchange', () => {
             }
         });
 
-        // 0.50.0 — a self-signup entry may name more roles than one: `additional_role_ids`, composed after `role_id`. Raw HTTP as above. The registration
+        // a self-signup entry may name more roles than one: `additional_role_ids`, composed after `role_id`. Raw HTTP as above. The registration
         // contract is what is reachable (an actual signup needs a live token exchange, which this file cannot make): the list is stored and read back
         // in order, more than nine entries or a repeat of `role_id` is a 400, and an ELEVATED role in the list is refused as it is for `role_id`
         // (the check is on the union of the roles the entry names).
@@ -749,7 +749,7 @@ describe('issuers + token exchange', () => {
             }
         });
 
-        // 0.44.0 — subClaim names which verified claim becomes a bound user's identity key, so a
+        // subClaim names which verified claim becomes a bound user's identity key, so a
         // genuine CHANGE (not a round-trip of the current value) is refused once the issuer has ever
         // bound a real user — the same "bound" predicate DELETE already gates on, above. This reuses
         // that exact login-free construction (invitation activation's externalSubject field is the
@@ -824,8 +824,8 @@ describe('issuers + token exchange', () => {
     // -----------------------------------------------------------------------
 
     describe('deleting an app context retires a bound issuer: only the same provider can register it again', () => {
-        // 0.44.0 — deleting an app context tears down every issuer registration still bound to it, and if that
-        // registration ever had a bound user, its issuerId is retired. 0.51.0 — the retirement records the removed
+        // deleting an app context tears down every issuer registration still bound to it, and if that
+        // registration ever had a bound user, its issuerId is retired. The retirement records the removed
         // registration's trust anchor (issuer, jwksUri, audience, subClaim; exact strings), so a new registration
         // under the same issuerId with the SAME anchor is allowed, and any other one is refused with a 400 carrying
         // errorCode ISSUER_ID_RETIRED. The users bound through the issuerId are tenant-wide and survive the context

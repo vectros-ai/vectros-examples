@@ -100,6 +100,24 @@ describe('inference models', () => {
         }
     });
 
+    test('amazon-ergo-1 carries its list rates, its cache rates, and paid plans only', async () => {
+        // $1 / $3 per million input / output tokens and $0.03 per million cache-read tokens (the provider's list prices), so 0.1 / 0.3
+        // credits per 1K. The provider has one cache write (30 minutes), charged at 1.25x the input rate, so both write rates are equal.
+        const catalog = await client.inference.listInferenceModels();
+        const ergo: any = catalog.models.find(m => m.id === 'amazon-ergo-1');
+        expect(ergo).toBeDefined();
+        expect(ergo.provider).toBe('Amazon');
+        expect(ergo.contextWindow).toBe(1000000);
+        expect(ergo.inputCreditsPer1kTokens).toBeCloseTo(0.1, 5);
+        expect(ergo.outputCreditsPer1kTokens).toBeCloseTo(0.3, 5);
+        expect(ergo.availableOn).not.toContain('free');
+        expect(catalog.defaultModel).not.toBe('amazon-ergo-1');
+        expect(ergo.cachePricing).toBeDefined();
+        expect(ergo.cachePricing.base.read).toBeCloseTo(0.003, 6);
+        expect(ergo.cachePricing.base.write5m).toBeCloseTo(0.125, 6);
+        expect(ergo.cachePricing.base.write1h).toBeCloseTo(0.125, 6);
+    });
+
     test('default model is available on the free plan', async () => {
         // The default model is what gets used when callers omit `model` from
         // the request. Free-plan customers expect that path to work — gating
@@ -133,6 +151,7 @@ describe('inference models', () => {
             'amazon-nova-2-lite',
             'meta-llama-4-scout',
             'meta-llama-4-maverick',
+            'amazon-ergo-1',
         ]) {
             expect(ids).toContain(expected);
         }

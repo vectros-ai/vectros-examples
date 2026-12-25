@@ -76,7 +76,7 @@ class AuthSmokeTest {
 
         PingResponse body1 = Smoke.client(minted1.getToken()).auth().ping();
         PingResponse body2 = Smoke.client(minted2.getToken()).auth().ping();
-        assertEquals(ai.vectros.types.PingResponsePrincipalType.TOKEN, body1.getPrincipalType());
+        assertEquals("token", body1.getPrincipalType().toString());
         assertNotEquals(body1.getPrincipalKeyId(), body2.getPrincipalKeyId());
     }
 

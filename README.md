@@ -26,7 +26,7 @@ when those aren't set, and others **fail** without `VECTROS_LIVE_TENANT_ID` — 
 `.env.example` and the TypeScript README's Credentials section.
 The TypeScript examples write `org` and `client` scope values, so they register those two namespaces on your account before the first spec runs, when the account does not have them yet (tenant-wide, entity-backed). This needs your root API key; with any other key, register both yourself first (`POST /v1/namespaces`).
 The examples that make real, billed agent runs (`runs` and the run part of `concurrent-writes` in
-TypeScript, `23-agent-run` in the MCP examples) are opt-in: they are skipped unless you set
+TypeScript, `AgentRunSmokeTest` in Java, `23-agent-run` in the MCP examples) are opt-in: they are skipped unless you set
 `VECTROS_SMOKE_RUNS=1`.
 
 ## What's here

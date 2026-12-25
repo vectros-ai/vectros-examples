@@ -73,8 +73,9 @@ function body(typeName: string, geoPrecision?: Json): Json {
             { fieldId: 'title', fieldType: 'string' },
             { fieldId: 'location', fieldType: 'geo' },
         ],
+        erasedWith: ['scope:org'],
         publicView: {
-            mode: 'projection', ownedBy: ['scope:org'], fields: ['title', 'location'],
+            mode: 'projection', fields: ['title', 'location'],
             ...(geoPrecision === undefined ? {} : { geoPrecision }),
         },
     };

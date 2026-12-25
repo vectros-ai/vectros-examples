@@ -146,7 +146,7 @@ class CrossContextSmokeTest {
     }
 
     private static List<String> listRecordIds(CrossContext.Handle ctx, String type) {
-        return ctx.api.records().listRecords(ListRecordsRequest.builder().type(type).limit(100L).build())
+        return ctx.api.records().listRecords(ListRecordsRequest.builder().type(type).limit(100).build())
             .getData().orElse(List.of()).stream().map(r -> r.getId().orElse(null)).filter(java.util.Objects::nonNull).collect(Collectors.toList());
     }
 

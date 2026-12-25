@@ -1,5 +1,5 @@
 """
-test_logs.py -- 0.40.0: `delegationChain` on GET /v1/admin/logs entries --
+test_logs.py -- `delegationChain` on GET /v1/admin/logs entries --
 present on traffic from a delegate-minted key, null on ordinary traffic. The
 Python-language analogue of the single `delegationChain` test in
 logs.spec.ts (the rest of that file's filter/pagination coverage is not

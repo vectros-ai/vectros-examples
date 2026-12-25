@@ -22,6 +22,7 @@
  *     names the script and the exact version that ran, and the execution is counted in `GET /v1/usage`
  *   - an agent listing rag_ask answers a question from a fixture document the key can read: the call is OK, the answer was
  *     generated, and the run's settled charge (which includes the answer) stays within the run's cap; the document is deleted afterwards
+ *   - the SDK client starts a run and reads its event stream to the end
  *   - an agent's period cap counts each run's charge: after one run, `GET /v1/agents/{id}` reports that charge as the day's and the
  *     month's spend, and a run that no longer fits the day's cap is refused `402 AGENT_BUDGET_EXHAUSTED`, naming the period
  *
@@ -46,21 +47,24 @@
  * reading for the number it ran at. A run refused for a cap (`429`) is reported, not retried: it is the
  * measurement.
  *
- * Raw fetch is used so each assertion sees the exact status code, `errorCode` and event sequence.
+ * Raw fetch is used so each assertion sees the exact status code, `errorCode` and event sequence; one test reads a run through the SDK client.
  * Names are unique per run; every agent this file creates is retired and purged in `afterAll`, whether
  * or not the test passed (a purged name stays reserved, so a fresh tag per run keeps reruns independent).
  */
-import { sleep, tryCleanup, uniqueTag } from '../src/helpers';
+import { VectrosClient, VectrosError } from '@vectros-ai/sdk';
+import { collectStream, sleep, tryCleanup, uniqueTag } from '../src/helpers';
 
 const MODEL = process.env.VECTROS_SMOKE_AGENT_MODEL?.trim() || 'claude-haiku-5-5';
 const TOOL = 'records_query';
 const CAP_CENTS = 25;
 const CAP_MILLI = CAP_CENTS * 1000;
+/** The smallest budget a run can have. */
+const MIN_CAP_CENTS = 10;
 const STREAM_TIMEOUT_MS = 240_000;
 
 // This file makes real, billed runs. In the shipped examples (whose jest config sets the VECTROS_SMOKE_RUNS_OPT_IN global) it runs only when
 // VECTROS_SMOKE_RUNS=1, so a default run of the examples never spends money or goes red on an account that has agent runs switched off.
-// The internal suites do not set the global, so there it always runs.
+// Where the global is not set, it always runs.
 const OPT_IN_REQUIRED = (globalThis as Record<string, unknown>).VECTROS_SMOKE_RUNS_OPT_IN === true;
 const RUNS_ENABLED = !OPT_IN_REQUIRED || process.env.VECTROS_SMOKE_RUNS === '1';
 if (!RUNS_ENABLED) {
@@ -684,6 +688,34 @@ suite(RUNS_ENABLED ? 'agent runs: a tool call and a settled charge'
                 if (r.status !== 200 && r.status !== 204) throw new Error(`delete returned ${r.status}`);
             });
         }
+    }, 300_000);
+
+    test('the SDK client starts a run and reads its events to the end', async () => {
+        const agent = await createAgent('sdk-client');
+        // No rateLimitAwareFetch here: the start is sent once, whatever the answer.
+        const sdk = new VectrosClient({ token: apiKey(), environment: baseUrl(), maxRetries: 0 });
+        const stream = await sdk.agents.createRun({
+            agentId: agent.id,
+            input: { text: `How many records of type smoke_probe_${tag} are there? Use the ${TOOL} tool once to find out.` },
+            budget: { maxInferenceCents: MIN_CAP_CENTS },
+            readOnly: true,
+        }, { timeoutInSeconds: STREAM_TIMEOUT_MS / 1000, headers: { 'Idempotency-Key': `${tag}-sdk-key` } }).catch((e: unknown) => {
+            if (!(e instanceof VectrosError) || e.statusCode === undefined) throw e;
+            throw new Error(explainRefusal({ status: e.statusCode, runId: null, events: [], refusal: e.body as Json, wallMs: 0 }));
+        });
+        const events = await collectStream(stream);
+
+        const first = events[0];
+        if (first?.type !== 'run.started') throw new Error(`the first event is not run.started: ${JSON.stringify(first)}`);
+        expect(first.agentId).toBe(agent.id);
+        expect(events.every((e) => e.runId === first.runId)).toBe(true);
+        expect(events.some((e) => e.type === 'message.delta')).toBe(true);
+        expect(events.filter((e) => e.terminal)).toHaveLength(1);
+        const last = events[events.length - 1];
+        if (last.type !== 'run.completed') throw new Error(`the run did not complete: ${JSON.stringify(last)}`);
+
+        const read = await sdk.agents.getRun({ id: first.runId });
+        expect(read.status).toBe('COMPLETED');
     }, 300_000);
 
     test('an id no run has is 404', async () => {

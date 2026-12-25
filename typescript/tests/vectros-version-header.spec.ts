@@ -1,6 +1,6 @@
 /**
- * vectros-version-header.spec.ts — the `Vectros-Version` request header
- * (new in 0.38.0): pin the response shape your client expects (fields,
+ * vectros-version-header.spec.ts — the `Vectros-Version` request header:
+ * pin the response shape your client expects (fields,
  * envelope, pagination, enum values, error bodies). It never affects
  * behavior — authorization, tenant isolation, and quota enforcement are
  * identical under every version.

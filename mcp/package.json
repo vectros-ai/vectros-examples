@@ -1,7 +1,7 @@
 {
   "name": "vectros-examples-mcp",
-  "version": "0.23.0",
-  "description": "Runnable examples exercising the @vectros-ai/mcp-server tools over MCP stdio.",
+  "version": "1.0.0",
+  "description": "Runnable examples exercising the @vectros-ai/mcp-server tools over MCP stdio, and over HTTP in both MCP protocol revisions.",
   "license": "Apache-2.0",
   "private": true,
   "type": "module",
@@ -12,6 +12,7 @@
     "node": ">=20"
   },
   "devDependencies": {
+    "@modelcontextprotocol/client": "^2.5.0",
     "@modelcontextprotocol/sdk": "^1.32.0",
     "@types/node": "^20.0.0",
     "tsx": "^4.0.0",

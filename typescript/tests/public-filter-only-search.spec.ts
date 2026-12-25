@@ -122,7 +122,7 @@ describe('public search: filters with no q', () => {
                 { fieldId: 'causes', fieldType: 'array', itemType: 'string', filterable: true },
             ],
             lookupFields: [{ fieldName: 'state' }],
-            publicView: { mode: 'record', ownedBy: ['userId'], publishWhen: { field: 'state', in: ['open'] }, search: ['text'], cacheSeconds: 0 },
+            erasedWith: ['userId'], publicView: { mode: 'record', publishWhen: { field: 'state', in: ['open'] }, search: ['text'], cacheSeconds: 0 },
         });
         assertPreconditions(type);
         expectStatus(type, 201);

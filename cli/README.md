@@ -38,7 +38,7 @@ vectros agents --help            # stored agents: list, get, create, and write a
 vectros bootstrap --help         # no-code: provision a blueprint + a scoped MCP credential
 ```
 
-`vectros bootstrap --blueprint <name> --client code` provisions a blueprint and
+`vectros bootstrap --tenant live --blueprint <name> --client code` provisions a blueprint and
 wires the resulting credential into your MCP client in one step. After
 `vectros login` it uses that session; with no session, in a terminal, it asks you to paste
 a token from the developer portal (https://developer.vectros.ai/settings/cli-token).

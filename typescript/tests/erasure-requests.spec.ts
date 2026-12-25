@@ -30,24 +30,18 @@
  * because it erases audit history written moments before (see
  * `AUDIT_ERASE_WRITER_WINDOW_MS`). `ERASURE_DONE_TIMEOUT_MS` below is set above that. `SMOKE_SKIP_SLOW=true`
  * (see `SKIP_SLOW` below) skips this test for a faster local iteration loop.
+ *
+ * WRITE GATE. While a `purge` erasure runs, a write that would leave a row the erasure deletes is refused with
+ * `409 SUBJECT_ERASURE_IN_PROGRESS`. The org purge case proves it: a record whose only owner is the org being erased cannot be
+ * created in the erased context. The refusal lasts until the purged audit history is confirmed gone (minutes), so it is
+ * not a race. The write is tried once the request reads processing and retried within the sweep's budget, because an instance
+ * may answer from a read made up to two minutes before the marker was written.
  */
+import type { Vectros } from '@vectros-ai/sdk';
 import { createHash } from 'crypto';
 import { client, getScopedClient } from '../src/client';
 import { rateLimitAwareFetch } from '../src/rateLimitFetch';
-import { uniqueTag, tryCleanup, sleep, SKIP_SLOW, withRateLimitRetry, AUDIT_ERASE_WRITER_WINDOW_MS } from '../src/helpers';
-
-/**
- * The canonical JSON of RFC 8785 for the values a deletion certificate holds (strings, integers, booleans, objects, arrays):
- * members sorted by key as UTF-16 code units at every level, no whitespace, strings escaped as JSON.stringify escapes them.
- */
-function canonicalJson(v: unknown): string {
-    if (Array.isArray(v)) return `[${v.map(canonicalJson).join(',')}]`;
-    if (v !== null && typeof v === 'object') {
-        const o = v as Record<string, unknown>;
-        return `{${Object.keys(o).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(o[k])}`).join(',')}}`;
-    }
-    return JSON.stringify(v);
-}
+import { uniqueTag, tryCleanup, sleep, SKIP_SLOW, withRateLimitRetry, AUDIT_ERASE_WRITER_WINDOW_MS, canonicalJson } from '../src/helpers';
 
 /** Reads an erasure request as the API sends it (not through the SDK's types), so the certificate is the copy a client holds. */
 async function rawErasureRequest(requestId: string): Promise<{ deletionCertificate?: Record<string, unknown> }> {
@@ -73,7 +67,7 @@ interface ErasureResponse {
 }
 
 /** Budget for the erasure job to reach a terminal status, for this shape (one
- *  solely-owned + one co-owned record, one context). Measured on staging: the
+ *  solely-owned + one co-owned record, one context). Measured: the
  *  sweep takes about 10-12 minutes, and releasing the request then waits for
  *  the audit history written moments before to be confirmed erased, which takes
  *  the whole audit-erase writer window; 22-25 minutes in all. The budget is the
@@ -145,11 +139,11 @@ describe('erasure requests', () => {
                 scopes: [
                     {
                         allowed_actions: ['records:c', 'records:r', 'schemas:r'],
-                        data_scope: { userId: [subject.id!] } as unknown as Record<string, Record<string, unknown>>,
+                        data_scope: { userId: [subject.id!] } as unknown as Vectros.ScopeClause['data_scope'],
                     },
                     {
                         allowed_actions: ['records:c'],
-                        data_scope: { userId: [subject.id!], 'scope:org': [org.id!] } as unknown as Record<string, Record<string, unknown>>,
+                        data_scope: { userId: [subject.id!], 'scope:org': [org.id!] } as unknown as Vectros.ScopeClause['data_scope'],
                     },
                 ],
             },
@@ -166,7 +160,7 @@ describe('erasure requests', () => {
                 principalId: `usr_${subject.id}`,
                 scopes: [{
                     allowed_actions: ['records:r'],
-                    data_scope: { userId: [subject.id!] } as unknown as Record<string, Record<string, unknown>>,
+                    data_scope: { userId: [subject.id!] } as unknown as Vectros.ScopeClause['data_scope'],
                 }],
             },
         });
@@ -222,7 +216,7 @@ describe('erasure requests', () => {
             // (our co-owned record) and reported, not silently ignored.
             expect(done.certificate?.sharedRowsSkipped ?? 0).toBeGreaterThanOrEqual(1);
 
-            // API 0.53.0 or later: a completed request carries its deletion certificate, and its fingerprint is the SHA-256 of the
+            // a completed request carries its deletion certificate, and its fingerprint is the SHA-256 of the
             // certificate's canonical JSON without the `fingerprint` member, so a client can recompute it from its own copy.
             const { deletionCertificate: deletion } = await rawErasureRequest(requestId!);
             expect(deletion).toMatchObject({ kind: 'subject_erasure', requestId, fingerprintAlgorithm: 'SHA-256' });
@@ -332,20 +326,100 @@ describe('erasure requests', () => {
                 } });
             }
             let entityId: string | undefined;
+            let schemaId: string | undefined;
+            const probeRecords: string[] = [];
             try {
                 const entity = await client.identity.createEntity({ namespace, body: {
                     externalId: `erasure-purge-${kind}-` + uniqueTag(), name: `Erasure Purge ${kind}`,
                 } });
                 entityId = entity.id!;
+                // For the org case, a write the erasure would undo is refused while it runs (409 SUBJECT_ERASURE_IN_PROGRESS). The
+                // schema comes from an identity-less token confined to the context, made before the request so it is not a write under
+                // the erasure. The record writes come from a token confined to the org (`scope:org`), with no user: a create is
+                // refused (400) unless the granting clause matches the record's ownership, and a record it creates is owned by the org
+                // alone, the row the erasure deletes.
+                let probeApi: ReturnType<typeof getScopedClient> | undefined;
+                let probeType = '';
+                if (kind === 'org') {
+                    const bootstrap = (await client.auth.mintToken({
+                        contextId: ctxId, scope: { allowedActions: ['schemas:c', 'schemas:r'] },
+                    })) as MintedToken;
+                    probeType = `smoke_erasure_gate_${uniqueTag()}`;
+                    const schema = await getScopedClient(bootstrap.token).schemas.createSchema({ body: {
+                        typeName: probeType, displayName: 'Erasure Write Gate Probe', indexMode: 'NONE',
+                        allowedSurfaces: ['record'], fields: [{ fieldId: 'note', fieldType: 'string', required: false }],
+                    } });
+                    schemaId = schema.id!;
+                    const orgToken = (await client.auth.mintToken({
+                        contextId: ctxId, scope: { allowedActions: ['records:c', 'records:r'], dataScope: { 'scope:org': [entityId] } },
+                    })) as MintedToken;
+                    probeApi = getScopedClient(orgToken.token);
+                }
                 const submitted = (await client.compliance.createErasureRequest({
                     subjectType: namespace, subjectId: entityId, contextScope: [ctxId], auditDisposition: 'purge',
                 })) as ErasureResponse;
                 expect(submitted.status).toBe('accepted');
                 expect(submitted.requestId).toBeTruthy();
+                if (probeApi) {
+                    // The erasure writes its marker once the request is processing and its scope is resolved, and keeps it until the
+                    // purged audit history is confirmed gone (the sweep, then the audit-erase writer window), so the refusal is not a
+                    // race. Once the request reads processing, a write is retried until it is refused; an instance may answer from a
+                    // read of up to two minutes before the marker, so the first writes can still succeed (the sweep deletes those rows,
+                    // and the cleanup below removes any it left). The wait ends, with a message, if the request finishes first or the
+                    // sweep's budget passes, well inside the marker's life.
+                    let gateDeadline = Date.now() + ERASURE_SWEEP_MS;
+                    let state: ErasureResponse = submitted;
+                    while (state.status === 'accepted' && Date.now() < gateDeadline) {
+                        await sleep(5_000);
+                        state = (await withRateLimitRetry(() => client.compliance.getErasureRequest({ id: submitted.requestId! }),
+                            (waitedMs) => { gateDeadline += waitedMs; })) as ErasureResponse;
+                    }
+                    if (state.status !== 'processing') {
+                        throw new Error(`write gate: the request never read processing within ${ERASURE_SWEEP_MS / 60_000} minutes`
+                            + ` (status ${state.status}), so the 409 could not be tried`);
+                    }
+                    let refusal: { statusCode?: number; body?: unknown } | undefined;
+                    let writes = 0;
+                    while (!refusal) {
+                        if (Date.now() > gateDeadline) {
+                            throw new Error(`write gate: ${writes} write(s) of a record owned only by the org being erased were accepted and`
+                                + ` none refused within ${ERASURE_SWEEP_MS / 60_000} minutes of the request; expected 409 SUBJECT_ERASURE_IN_PROGRESS`);
+                        }
+                        try {
+                            const created = await probeApi.records.createRecord({ body: {
+                                typeName: probeType, schemaId: schemaId!, payload: { note: 'owned by the org being erased' },
+                                scopes: [`org:${entityId}`],
+                            } });
+                            probeRecords.push(created.id!);
+                            writes++;
+                        } catch (e) {
+                            // a 429, a 5xx or an error with no HTTP status (the network) is transient and retried; any other status is the answer
+                            const err = e as { statusCode?: number; body?: unknown };
+                            if (err.statusCode !== undefined && err.statusCode !== 429 && err.statusCode < 500) { refusal = err; break; }
+                        }
+                        const now = (await withRateLimitRetry(() => client.compliance.getErasureRequest({ id: submitted.requestId! }),
+                            (waitedMs) => { gateDeadline += waitedMs; })) as ErasureResponse;
+                        if (now.status === 'completed' || now.status === 'failed') {
+                            throw new Error(`write gate: the request reached ${now.status} after ${writes} accepted write(s) and no 409`);
+                        }
+                        await sleep(10_000);
+                    }
+                    if (refusal.statusCode !== 409) {
+                        throw new Error(`write gate: the write was refused with ${refusal.statusCode}, not 409: ${JSON.stringify(refusal.body)}`);
+                    }
+                    expect((refusal.body as { errorCode?: string } | undefined)?.errorCode).toBe('SUBJECT_ERASURE_IN_PROGRESS');
+                }
                 const done = await pollErasureUntilDone(submitted.requestId!);
                 expect(done.status).toBe('completed');
                 expect(done.certificate?.identityRetained).toBe(true);
             } finally {
+                for (const id of probeRecords) {
+                    await tryCleanup('write-gate probe record', () => client.records.deleteRecord({ id }));
+                }
+                if (schemaId) {
+                    const id = schemaId;
+                    await tryCleanup('write-gate probe schema', () => client.schemas.deleteSchema({ id }));
+                }
                 if (entityId) {
                     const id = entityId;
                     await tryCleanup(`${kind} entity`, () => client.identity.deleteEntity({ namespace, id }));
@@ -358,9 +432,9 @@ describe('erasure requests', () => {
         };
 
         // SLOW like the first test above, so gated the same way.
-        (SKIP_SLOW ? test.skip : test.concurrent)('purge is accepted for an org, and completes', async () => {
+        (SKIP_SLOW ? test.skip : test.concurrent)('purge is accepted for an org, refuses a write it would undo (409), and completes', async () => {
             await purgeCompletes('org');
-        }, ERASURE_DONE_TIMEOUT_MS + 60_000);
+        }, ERASURE_DONE_TIMEOUT_MS + ERASURE_SWEEP_MS + 60_000);   // the write-gate wait (at most the sweep's budget) runs first
 
         (SKIP_SLOW ? test.skip : test.concurrent)('purge is accepted for an entity-backed namespace, and completes', async () => {
             await purgeCompletes('entity-backed');

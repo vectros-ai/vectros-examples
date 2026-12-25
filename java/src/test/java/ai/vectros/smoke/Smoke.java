@@ -65,7 +65,8 @@ final class Smoke {
     };
 
     private static OkHttpClient rateLimitAwareHttpClient() {
-        return new OkHttpClient.Builder().addInterceptor(RATE_LIMIT_AWARE_INTERCEPTOR).build();
+        // A stream can be silent for longer than OkHttp's default read timeout of 10 seconds: wait as long as the SDK's own client.
+        return new OkHttpClient.Builder().readTimeout(Duration.ofSeconds(60)).addInterceptor(RATE_LIMIT_AWARE_INTERCEPTOR).build();
     }
 
     static String env(String name) {
@@ -96,6 +97,12 @@ final class Smoke {
     static VectrosApiClient client(String token) {
         return VectrosApiClient.builder().token(token).url(baseUrl())
             .maxRetries(0).httpClient(rateLimitAwareHttpClient()).build();
+    }
+
+    /** A client that sends every request once, for a call that must not be sent twice: no wait and repeat after a 429 either. */
+    static VectrosApiClient sendOnceClient(String token) {
+        return VectrosApiClient.builder().token(token).url(baseUrl()).maxRetries(0)
+            .httpClient(new OkHttpClient.Builder().readTimeout(Duration.ofSeconds(60)).retryOnConnectionFailure(false).build()).build();
     }
 
     /** The LIVE-tenant root client most tests use. */

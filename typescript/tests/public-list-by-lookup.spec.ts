@@ -155,8 +155,9 @@ describe('public list: a projection type listed by a published lookup', () => {
                 { fieldId: 'listingState', fieldType: 'string', filterable: true },
             ],
             lookupFields: [{ fieldName: 'listingState' }, { fieldName: 'opportunityId' }],
+            erasedWith: ['scope:org'],
             publicView: {
-                mode: 'projection', ownedBy: ['scope:org'], fields: ['title', 'opportunityId'], cacheSeconds: 0,
+                mode: 'projection', fields: ['title', 'opportunityId'], cacheSeconds: 0,
                 publishWhen: { field: 'listingState', in: ['published'] },
             },
         });

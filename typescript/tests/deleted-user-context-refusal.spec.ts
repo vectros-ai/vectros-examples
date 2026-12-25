@@ -2,18 +2,15 @@
  * deleted-user-context-refusal.spec.ts — two related fail-closed behaviours:
  *
  *   1. A scoped API key (`ssk_*`) bound to a DELETED user no longer authorizes.
- *      Deleting a user removes its row immediately, but the access profiles
- *      that reference it are cleaned up separately; a key bound to the
- *      deleted user is therefore refused, but NOT instantly — resolved key
- *      scopes are cached, so a request already in flight (or one that lands on a warm
- *      cache) is refused "within about five minutes of the deletion," per the
- *      API's own documented contract for this behavior, not the moment the
- *      user is deleted. This file asserts the part of that contract that is
- *      genuinely deterministic (the credential is not revoked the instant its
- *      user disappears) and does not attempt to observe the eventual refusal
- *      — waiting out a several-minute cache window is out of place in this
- *      suite. See the first `describe` block below for exactly what is and
- *      isn't asserted, and why.
+ *      Every request made with a scoped credential re-checks the user it is
+ *      bound to, so the key is refused with the uniform 403 as soon as that
+ *      check sees the user gone. The check is cached briefly per server
+ *      instance, so the API documents the refusal as arriving within two
+ *      minutes of the deletion rather than at once; in practice the very
+ *      next request is usually refused. This file asserts the contract:
+ *      the same key that authorized before the deletion is refused with 403,
+ *      checked at once and then polled until `DELETED_USER_REFUSAL_TIMEOUT_MS`.
+ *      See the first `describe` block below.
  *
  *   2. No new credential or access grant can be created in an app context
  *      that is being deleted. Deleting a context revokes its keys and marks
@@ -35,9 +32,15 @@
  * await there beyond the tenant-level users it created.
  */
 import { client, getScopedClient } from '../src/client';
-import { uniqueTag, tryCleanup, expectReject } from '../src/helpers';
+import { uniqueTag, tryCleanup, expectReject, sleep, SKIP_SLOW } from '../src/helpers';
 
-describe('deleted-user key: non-immediate revocation window (not the eventual refusal)', () => {
+/** How long a key bound to a deleted user may keep authorizing: the documented two minutes plus three of margin. */
+const DELETED_USER_REFUSAL_TIMEOUT_MS = 5 * 60_000;
+
+/** Pause between attempts once the first call after the deletion was not refused. */
+const DELETED_USER_POLL_INTERVAL_MS = 10_000;
+
+describe('deleted-user key: refused with 403 once its user is deleted', () => {
     let ctxId: string;
     let userId: string;
     let keyId: string | undefined;
@@ -65,7 +68,8 @@ describe('deleted-user key: non-immediate revocation window (not the eventual re
         // userId is deleted by the test itself below.
     });
 
-    test('a key bound to a deleted user is not revoked the instant the user disappears — refusal is cache-bounded, not immediate', async () => {
+    // The refusal can take up to two minutes, so with slow tests skipped (SMOKE_SKIP_SLOW) the test is skipped rather than half-run.
+    (SKIP_SLOW ? test.skip : test)('a key bound to a deleted user is refused with 403 within the documented window', async () => {
         const minted = await client.auth.createScopedKey({
             keyName: 'deleted-user-smoke-' + uniqueTag(),
             tenantId: process.env.VECTROS_LIVE_TENANT_ID!,
@@ -84,21 +88,34 @@ describe('deleted-user key: non-immediate revocation window (not the eventual re
 
         await client.identity.deleteUser({ id: userId });
 
-        // The immediately-preceding ping just populated this key's resolved-scope
-        // cache, and the documented cache lifetime for that resolution is measured
-        // in minutes, not milliseconds — so a call made moments later, on the same
-        // credential, is expected to still succeed. This is the deterministic half
-        // of the contract: the API does not (and per its own documentation, is not
-        // meant to) revoke a key the instant its bound user is deleted.
-        //
-        // What this test does NOT assert: that the SAME key is eventually refused.
-        // That is real, documented behavior ("refused within about five minutes of
-        // the deletion") but it is bounded by a multi-minute cache window this smoke
-        // suite does not wait out — an intentionally untested residual, not an
-        // oversight.
-        const immediatelyAfter = (await scoped.auth.ping()) as unknown as { status: string };
-        expect(immediatelyAfter.status).toBe('ok');
-    });
+        // The first attempt is made at once: the next request is usually refused already. A server instance
+        // that checked this user moments ago may still hold the earlier answer for a short while, so an `ok`
+        // is not a failure on its own; the loop then polls until the documented window has passed. Only a 4xx
+        // answer other than 429 ends the wait: a 429, a 5xx or a network error is retried, so a transient fault
+        // does not read as the refusal.
+        const deadline = Date.now() + DELETED_USER_REFUSAL_TIMEOUT_MS;
+        let refusedWith: number | undefined;
+        let lastOutcome = '';
+        for (let attempt = 0; refusedWith === undefined; attempt++) {
+            if (attempt > 0) {
+                if (Date.now() >= deadline) break;
+                await sleep(DELETED_USER_POLL_INTERVAL_MS);
+            }
+            try {
+                await scoped.auth.ping();
+                lastOutcome = 'ok';
+            } catch (err) {
+                const status = (err as { statusCode?: number }).statusCode;
+                if (status !== undefined && status >= 400 && status < 500 && status !== 429) refusedWith = status;
+                else lastOutcome = String(status ?? (err as Error).message);
+            }
+        }
+        if (refusedWith === undefined) {
+            throw new Error(`the deleted user's key still authorized ${DELETED_USER_REFUSAL_TIMEOUT_MS / 60_000} minutes after the deletion`
+                + (lastOutcome ? ` (last outcome: ${lastOutcome})` : ''));
+        }
+        expect(refusedWith).toBe(403);
+    }, DELETED_USER_REFUSAL_TIMEOUT_MS + 2 * 60_000);
 });
 
 describe('deleting-context grant refusal', () => {

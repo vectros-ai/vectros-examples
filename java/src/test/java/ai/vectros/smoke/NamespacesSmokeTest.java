@@ -30,6 +30,7 @@ import ai.vectros.types.UserResponse;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ThreadLocalRandom;
 
 import org.junit.jupiter.api.AfterAll;
@@ -39,7 +40,7 @@ import org.junit.jupiter.api.TestInstance;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * 0.40.0: namespace placement and namespace membership. The Java-language
+ * namespace placement and namespace membership. The Java-language
  * analogue of {@code namespaces.spec.ts} (see that file for the full
  * mechanism). Ports one representative test per axis (tenant-wide placement
  * CRUD; the membership-follows-the-record + immediate-revocation proof)
@@ -73,7 +74,7 @@ class NamespacesSmokeTest {
         List<String> out = new java.util.ArrayList<>();
         String cursor = null;
         do {
-            var reqBuilder = ListNamespacesRequest.builder().limit(100L);
+            var reqBuilder = ListNamespacesRequest.builder().limit(100);
             if (cursor != null) reqBuilder.startFrom(cursor);
             var page = Smoke.live().identity().listNamespaces(reqBuilder.build());
             page.getData().orElseThrow().forEach(n -> out.add(n.getNamespace().orElse(null)));
@@ -216,7 +217,7 @@ class NamespacesSmokeTest {
                 .scope(ScopeRequest.builder()
                     .allowedActions(List.of("records:r"))
                     .identity(Map.of("userId", user.getId().orElseThrow()))
-                    .dataScope(Map.of("scope:" + namespace, List.of("${{ member.scope." + namespace + " }}")))
+                    .dataScope(Map.of("scope:" + namespace, List.of(Optional.of("${{ member.scope." + namespace + " }}"))))
                     .build())
                 .userId(user.getId().orElseThrow())
                 .build());

@@ -21,7 +21,7 @@ import org.junit.jupiter.api.TestInstance;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * 0.40.0: the profiles:c/u/d principal-qualifier axis (literal usr_&lt;id&gt;
+ * the profiles:c/u/d principal-qualifier axis (literal usr_&lt;id&gt;
  * or the {@code self} sentinel). The Java-language analogue of the
  * "profiles:c/u/d qualifier" describe block in access-profiles.spec.ts.
  * Ports the core positive ({@code profiles:u:self}) and negative (an

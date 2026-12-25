@@ -1,5 +1,5 @@
 """
-test_access_profiles.py -- 0.40.0: the profiles:c/u/d principal-qualifier
+test_access_profiles.py -- the profiles:c/u/d principal-qualifier
 axis (literal usr_<id> or the `self` sentinel). The Python-language analogue
 of the "profiles:c/u/d qualifier" describe block in access-profiles.spec.ts.
 Ports the core positive (`profiles:u:self`) and negative (an unqualifiable

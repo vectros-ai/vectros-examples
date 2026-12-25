@@ -21,8 +21,8 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * SDK 0.38.0's composite lookup (`fieldNames` in place of `fieldName`, and the
- * new array-typed `values` parameter) — the Java-language analogue of the
+ * Composite lookup (`fieldNames` in place of `fieldName`, and the
+ * array-typed `values` parameter) — the Java-language analogue of the
  * TypeScript composite-lookup example.
  *
  * This test also settles the one open question for Java's generated client:

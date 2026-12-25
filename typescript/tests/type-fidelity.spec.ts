@@ -82,7 +82,7 @@ describe('type fidelity', () => {
         });
 
         test('a large whole-number identifier is stored exactly when sent as a string', async () => {
-            // Since 0.36.0 every number must fall within the signed 64-bit range,
+            // Every number must fall within the signed 64-bit range,
             // and an out-of-range value is refused with a 400. JS itself cannot
             // represent such a value exactly either — 2^63 rounds as a double. The
             // pattern for a large whole-number identifier is therefore a STRING

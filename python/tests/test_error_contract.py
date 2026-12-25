@@ -18,7 +18,7 @@ import support
 # A malformed schema body: lookupFields should be [{field_name, unique}], not a
 # bare string array. The API must reject it with a clean 4xx error envelope.
 _MALFORMED_SCHEMA_BODY = json.dumps(
-    {"recordType": "task", "displayName": "Task", "lookupFields": ["externalId"]}
+    {"typeName": "task", "displayName": "Task", "lookupFields": ["externalId"]}
 )
 
 

@@ -363,8 +363,8 @@ describe('schema lineage (basedOn / specificityRank)', () => {
         }
     });
 
-    // 0.42.0 — documents/lookup gained sortFrom/sortTo, the equivalent of the
-    // 0.38.0 records-side feature (composite-lookup.spec.ts). Documents keep
+    // documents/lookup takes sortFrom/sortTo, the equivalent of the
+    // records-side feature (composite-lookup.spec.ts). Documents keep
     // single-field lookups (composite/multi-field stays records-only), so this
     // only needs to prove the bound narrows an exact `value` match by the
     // lookup field's sort key (createdAt, the default) — same shape as the
@@ -415,8 +415,7 @@ describe('schema lineage (basedOn / specificityRank)', () => {
     });
 
     // -------------------------------------------------------------------
-    // 0.40.0 — allowedSurfaces narrowed from "no identity surface" to
-    // "no `user` surface": an `entity`-surfaced schema is now writable by an
+    // allowedSurfaces, "no `user` surface": an `entity`-surfaced schema is writable by an
     // ordinary scoped credential (homed in that credential's own context,
     // not RESERVED_DEFAULT), while `user` still requires root.
     // -------------------------------------------------------------------

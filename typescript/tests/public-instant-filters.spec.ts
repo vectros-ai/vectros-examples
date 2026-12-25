@@ -184,8 +184,9 @@ describe('public search: an instant field', () => {
                 { fieldId: 'shifts', fieldType: 'array', itemType: 'instant', filterable: true },
             ],
             lookupFields: [{ fieldName: 'state' }],
+            erasedWith: ['userId'],
             publicView: {
-                mode: 'record', ownedBy: ['userId'], publishWhen: { field: 'state', in: ['open'] },
+                mode: 'record', publishWhen: { field: 'state', in: ['open'] },
                 search: ['text', 'semantic', 'hybrid'], cacheSeconds: 0,
             },
         });

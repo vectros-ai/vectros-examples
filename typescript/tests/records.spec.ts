@@ -124,7 +124,7 @@ describe('records', () => {
                 typeName: recordType,
                 displayName: 'Updated Smoke Test Patient Record',
                 indexMode: 'HYBRID',
-                allowedSurfaces: got.allowedSurfaces ?? ['record'],
+                allowedSurfaces: ['record'],
                 fields: [
                     ...(got.fields ?? []),
                     { fieldId: 'severity', fieldType: 'string', required: false, filterable: true },
@@ -375,13 +375,22 @@ describe('records', () => {
             if (list.length >= 2) break;
             await sleep(2_000);
         }
+        // Versions land asynchronously, so a stray third one could arrive after the second. Wait the same few
+        // seconds a version takes to land, then read again: the exact count below is taken from this second read.
+        if (list.length >= 2) {
+            await sleep(10_000);
+            const settled = await withRateLimitRetry(() => client.records.getRecordVersions({ id: rec.id! }));
+            list = (settled.data ?? []) as unknown as RecordVersion[];
+            rawVersions = JSON.stringify(settled);
+        }
 
         // Each version row carries: changeType ("CREATE" | "UPDATE"),
         // previousContent (JSON string of the prior record state on UPDATE,
         // null on CREATE), changedBy, changeReason, changedFields. The
         // CURRENT record state lives on the record itself (getRecord) —
         // version history captures the BEFORE side of each transition.
-        expect(list.length).toBeGreaterThanOrEqual(2);
+        // exactly two, after the settle above: this test writes the record once and updates it once, and nothing else writes it
+        expect(list).toHaveLength(2);
         const types = list.map((v) => v.changeType);
         expect(types).toContain('CREATE');
         expect(types).toContain('UPDATE');

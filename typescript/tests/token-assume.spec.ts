@@ -85,7 +85,7 @@ describe('token assume', () => {
     });
 
     // -----------------------------------------------------------------------
-    // 0.41.0 — assumable grant authoring-time validation. `assumable` is a
+    // assumable grant authoring-time validation. `assumable` is a
     // role/profile-level map naming which VALUES a holder may switch into —
     // it targets a fixed entity id, never a placeholder, so `${{ under.self.
     // scope.<namespace> }}` (valid syntax on the SIBLING `data_scope` field,
@@ -177,8 +177,8 @@ describe('token assume', () => {
         let clientBId: string;
 
         beforeAll(async () => {
-            // Root-key `identity` override values are authorized like scopes since
-            // 0.36.0 — they must reference a real entity in the account (400
+            // Root-key `identity` override values are authorized like scopes:
+            // they must reference a real entity in the account (400
             // otherwise), same rule access-profiles.spec.ts's identityOverrides
             // tests exercise. Seed real org/client entities rather than literals.
             //
@@ -351,7 +351,7 @@ describe('token assume', () => {
     });
 
     // -----------------------------------------------------------------------
-    // 0.41.0 — per-clause survival on re-mint. NOT COVERED HERE — structurally
+    // per-clause survival on re-mint. NOT COVERED HERE — structurally
     // unreachable from this suite, same root cause as the token-exchange
     // suite's own blocked successful-exchange coverage.
     //

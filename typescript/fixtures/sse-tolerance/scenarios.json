@@ -3,9 +3,9 @@
  "measuredAgainst": {
   "apiVersion": "0.49.0",
   "generators": {
-   "typescript": "3.70.7",
+   "typescript": "3.111.1",
    "python": "5.12.11",
-   "java": "4.8.11"
+   "java": "4.41.0"
   },
   "note": "SDKs generated from the API specification of that release; the done event carries inferenceBalanceCentsChargedMilli. Re-measure after any SDK or generator upgrade."
  },
@@ -142,13 +142,13 @@
     "java": {
      "delivered": [
       "content_delta",
-      "?",
+      "x_future_event",
       "content_delta",
       "done"
      ],
      "text": "Hello",
      "probes": [
-      null
+      true
      ],
      "error": null
     }
@@ -261,7 +261,7 @@
      "delivered": [
       "content_delta",
       "content_delta",
-      "?"
+      "x_future_done"
      ],
      "text": "Hello",
      "probes": [],
@@ -399,6 +399,7 @@
      "delivered": [
       "content_delta",
       "<null>",
+      "?",
       "content_delta",
       "done"
      ],
@@ -441,7 +442,7 @@
      ],
      "text": "Hel",
      "probes": [],
-     "error": null
+     "error": "VectrosApiException"
     }
    }
   },
@@ -568,7 +569,7 @@
     "java": {
      "delivered": [
       "search_results",
-      "?",
+      "x_future_tool_event",
       "content_delta",
       "done"
      ],
@@ -716,7 +717,7 @@
     "java": {
      "delivered": [
       "document_context",
-      "?",
+      "x_future_marker",
       "content_delta",
       "done"
      ],

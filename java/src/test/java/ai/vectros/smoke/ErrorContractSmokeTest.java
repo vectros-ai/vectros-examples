@@ -21,7 +21,7 @@ class ErrorContractSmokeTest {
     // A deliberately malformed schema body: lookupFields should be
     // [{fieldName, unique}], not a bare string array.
     private static final String MALFORMED_SCHEMA_BODY =
-        "{\"recordType\":\"task\",\"displayName\":\"Task\",\"lookupFields\":[\"externalId\"]}";
+        "{\"typeName\":\"task\",\"displayName\":\"Task\",\"lookupFields\":[\"externalId\"]}";
 
     @Test
     void malformedBodyIs4xxNever5xx() throws Exception {

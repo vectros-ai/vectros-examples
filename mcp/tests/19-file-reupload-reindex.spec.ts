@@ -45,6 +45,18 @@ async function searchDocIds(client: any, query: string): Promise<string[]> {
   return (body.results ?? []).map((h) => h.documentId).filter((x): x is string => Boolean(x));
 }
 
+/** Poll `document_get` until `fileItemId` is present and is not `earlier`: the new file has been adopted. */
+async function pollFileItemId(client: any, documentId: string, earlier: unknown): Promise<unknown> {
+  for (let i = 0; i < INDEX_TRIES; i++) {
+    const body = parse(
+      await client.callTool({ name: 'document_get', arguments: { documentId } }),
+    ) as Body;
+    if (body.fileItemId && body.fileItemId !== earlier) return body.fileItemId;
+    await new Promise((r) => setTimeout(r, POLL_MS));
+  }
+  throw new Error(`fileItemId of ${documentId} did not change in ${(POLL_MS * INDEX_TRIES) / 1000}s`);
+}
+
 /** Poll search until THIS doc's presence for `query` equals `want` (search lags INDEXED). */
 async function searchSettles(
   client: any,
@@ -103,7 +115,8 @@ test('file re-upload re-extracts + re-indexes the new file (same id, old content
     );
 
     // 2) Wait for INDEXED; the OLD marker must be searchable for THIS doc.
-    await pollIndexed(client, docId);
+    const before = await pollIndexed(client, docId);
+    assert.ok(before.fileItemId, 'document_get shows the fileItemId of the first file');
     assert.ok(
       await searchSettles(client, OLD_MARKER, docId, true),
       `old marker ${OLD_MARKER} should be searchable for the doc after first index`,
@@ -133,7 +146,10 @@ test('file re-upload re-extracts + re-indexes the new file (same id, old content
       'replacement note points at fileItemId as the adoption signal, not indexStatus',
     );
 
-    // 5) Re-index completes: NEW content searchable, OLD content gone for this doc.
+    // 5) The adoption signal the tool names is real: fileItemId changes once the new file is adopted.
+    assert.notEqual(await pollFileItemId(client, docId, before.fileItemId), before.fileItemId);
+
+    // 6) Re-index completes: NEW content searchable, OLD content gone for this doc.
     // NOTE: indexStatus can transiently read INDEXED from the FIRST index while the
     // re-extraction is still in flight, so pollIndexed can't bound this leg — give the
     // search settles the full async-extraction budget (INDEX_TRIES) instead.

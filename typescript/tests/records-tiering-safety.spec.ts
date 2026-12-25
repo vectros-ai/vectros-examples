@@ -153,7 +153,7 @@ describe('records (payload tiering + PUT truncation guard)', () => {
     });
 
     test('an `inline: true` field survives the list projection, exactly as a filterable one does', async () => {
-        // `inline: true` (0.43.0) is the OTHER way to keep a field on the row when the payload is
+        // `inline: true` is the OTHER way to keep a field on the row when the payload is
         // externalized — and unlike `filterable` it buys no query capability, so surviving the
         // projection is the whole of what it promises. The trigger specs cover the projection into
         // `input.record`; this covers the half a client uses with no trigger anywhere in sight.

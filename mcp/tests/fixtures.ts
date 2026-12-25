@@ -17,7 +17,9 @@
  * re-add). Recreating the schema each run keeps the shape deterministic.
  */
 
-const BASE = (process.env.VECTROS_API_BASE_URL ?? 'https://api.vectros.ai').replace(/\/$/, '');
+import { apiBaseUrl } from './api-base.js';
+
+const BASE = apiBaseUrl();
 const KEY = process.env.VECTROS_API_KEY;
 
 export const SMOKE_TYPE = 'mcp_smoke_record';

@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterAll;
@@ -147,7 +148,6 @@ class StreamToleranceTest {
                 error = e.getClass().getSimpleName();
             }
             // true or false for whether the field survived on that delivered event; null when none was delivered.
-            // An unknown member has no type to match, so a probe never selects it.
             List<Boolean> probes = new ArrayList<>();
             if (scenario.has("probes")) {
                 for (JsonNode p : scenario.get("probes")) {
@@ -170,14 +170,17 @@ class StreamToleranceTest {
     }
 
     /**
-     * Whether the delivered union holds a typed event whose getAdditionalProperties() carries the field.
-     * An event the SDK has no class for (an unknown member) holds nothing to read, so it has none.
+     * Whether the delivered event still carries the field: in getAdditionalProperties() of a typed event, or in the
+     * content that _getUnknown() returns for an event the SDK has no class for.
      */
     private static boolean hasAdditionalProperty(Object union, String field) {
         if (union == null) return false;
         try {
             Method unknown = union.getClass().getMethod("_isUnknown");
-            if ((Boolean) unknown.invoke(union)) return false;
+            if ((Boolean) unknown.invoke(union)) {
+                Object content = ((Optional<?>) union.getClass().getMethod("_getUnknown").invoke(union)).orElse(null);
+                return content instanceof Map && ((Map<?, ?>) content).containsKey(field);
+            }
             Field wrapper = union.getClass().getDeclaredField("value");
             wrapper.setAccessible(true);
             Object member = wrapper.get(union);

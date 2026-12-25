@@ -1,5 +1,5 @@
 /**
- * capabilities.spec.ts — 0.40.0: `granted_capabilities` on a scope clause
+ * capabilities.spec.ts — `granted_capabilities` on a scope clause
  * (role or access profile) — named platform capabilities that reach across a
  * partition boundary, which `allowed_actions` cannot express.
  *
@@ -25,12 +25,12 @@
  * `profiles:c`) also needs the scope it's about to confer (`records:r` below) on its OWN token,
  * or the write is refused regardless of the capability.
  *
- * Each capability test below mints against a freshly created user rather than sharing one across
- * the file: a scoped API key's effective permissions are resolved from its access profile and
- * cached briefly, and reusing one principal across a "before the capability was granted" call and
- * an "after" call in quick succession can observe a short window where the earlier, narrower
- * permissions are still in effect. Minting a fresh principal per test avoids that window entirely.
+ * Every key below is minted for its own new user, also when one test mints two: a scoped API key's
+ * effective permissions are resolved from its access profile and can be cached for up to 5 minutes,
+ * so a "before the capability was granted" call and an "after" call for one user in quick succession
+ * can both see the earlier, narrower permissions.
  */
+import type { Vectros } from '@vectros-ai/sdk';
 import { VectrosClient } from '@vectros-ai/sdk';
 import { rateLimitAwareFetch } from '../src/rateLimitFetch';
 import { client, getScopedClient } from '../src/client';
@@ -42,11 +42,9 @@ async function mintCapableKey(
     ctxId: string, userId: string, allowedActions: string[], grantedCapabilities?: string[],
 ): Promise<{ scoped: VectrosClient; keyId: string }> {
     const principalId = `usr_${userId}`;
-    // upsert: true — callers in this file mint repeatedly against the SAME (ctxId, userId), and
-    // createAccessProfile is idempotent-by-principalId: without upsert, every call after the
-    // first silently echoes back the FIRST call's scope unchanged (root bypasses the visibility
-    // check on the echo), so a later call's allowedActions/grantedCapabilities would never
-    // actually take effect.
+    // Give every call its own user: a running server can keep judging a user by the profile it read
+    // before, for up to 5 minutes, so a profile widened by a second call for the same user may not be
+    // in effect yet.
     await client.auth.createAccessProfile({
         contextId: ctxId,
         upsert: true,
@@ -125,6 +123,38 @@ describe('capabilities (granted_capabilities)', () => {
             await tryCleanup('profile', () => client.auth.deleteAccessProfile({ contextId: ctxId, principalId }));
             await tryCleanup('user', () => client.identity.deleteUser({ id: user.id! }));
         }
+    });
+
+    test('mcp-connect is a recognized name: a profile carrying it is accepted and reads back with it', async () => {
+        // The capability a member needs to sign in through a hosted MCP connector. Read back through the profile, so this proves the name is
+        // stored as granted, not merely tolerated on the way in.
+        const user = await client.identity.createUser({ body: { externalId: uniqueTag() } });
+        const principalId = `usr_${user.id}`;
+        try {
+            await client.auth.createAccessProfile({
+                contextId: ctxId,
+                body: { principalId, scopes: [{ allowed_actions: ['records:r'], granted_capabilities: ['mcp-connect'] }] },
+            });
+            const loaded = await client.auth.getAccessProfile({ contextId: ctxId, principalId });
+            const granted = ((loaded.scopes?.[0] as any)?.granted_capabilities ?? []) as string[];
+            expect(granted).toEqual(['mcp-connect']);
+        } finally {
+            await tryCleanup('profile', () => client.auth.deleteAccessProfile({ contextId: ctxId, principalId }));
+            await tryCleanup('user', () => client.identity.deleteUser({ id: user.id! }));
+        }
+    });
+
+    test('the access log filters by the kind of execution: a known kind answers 200, an unknown one 400', async () => {
+        // Called over HTTP directly so the check does not depend on the SDK build knowing the parameter.
+        const base = process.env.VECTROS_API_BASE_URL!.replace(/\/+$/, '');
+        const get = (kind: string) => rateLimitAwareFetch(
+            `${base}/v1/admin/access-log?${new URLSearchParams({ contextId: ctxId, actingViaKind: kind, limit: '5' })}`,
+            { headers: { Authorization: `Bearer ${process.env.VECTROS_API_KEY}` } });
+        const known = await get('mcp-connector');
+        expect(known.status).toBe(200);
+        const page = await known.json() as { data: Array<{ actingVia?: { kind?: string } }>, nextCursor: string | null };
+        for (const entry of page.data) expect(entry.actingVia?.kind).toBe('mcp-connector');
+        expect((await get('not-a-kind')).status).toBe(400);
     });
 
     test('a "*" in allowed_actions confers ZERO capabilities — it is not a wildcard here', async () => {
@@ -211,7 +241,7 @@ describe('capabilities (granted_capabilities)', () => {
             }
         });
 
-        // 0.42.0 — member-lifecycle's elevation was extended to cover resendInvite too. Resend
+        // member-lifecycle's elevation covers resendInvite too. Resend
         // requires ALL THREE of profiles:c, profiles:r AND profiles:u (each individually
         // satisfiable by the member-lifecycle elevation) — 'c' is retained even though resend
         // creates nothing new, matching createInvite's own requirement exactly rather than a
@@ -297,7 +327,7 @@ describe('capabilities (granted_capabilities)', () => {
             }
         });
 
-        // 0.42.0's OTHER half: attaching an ALREADY-ACTIVE member to an additional app context via
+        // Attaching an ALREADY-ACTIVE member to an additional app context via
         // POST /v1/users/invite (re-inviting their same email into a context they're not in yet).
         // Distinct requirement from resendInvite above — the ACTIVE-attach branch mints no token
         // (nothing to mutate), so it needs only a bare elevated profiles:r, not r+u.
@@ -311,7 +341,7 @@ describe('capabilities (granted_capabilities)', () => {
             // (rate-limit/flakiness). The SUSPENDED-lockout test below follows the same rule.
             let memberUserId: string | undefined;
             let ctxId2: string | undefined;
-            let inviter: { id?: string } | undefined;
+            const inviters: string[] = [];
             try {
                 // Step 1: create + activate a member in ctxId (plain synthetic externalSubject, no
                 // '#', so it stays issuer-compatible with any unregistered-issuer context — mirrors
@@ -333,12 +363,15 @@ describe('capabilities (granted_capabilities)', () => {
                 // Step 2: a second app context the member has no profile in yet.
                 ctxId2 = ('capml2' + uniqueTag()).slice(0, 31);
                 await client.auth.createAppContext({ body: { contextId: ctxId2, name: 'capabilities spec (attach target)' } });
-                inviter = await client.identity.createUser({ body: { externalId: uniqueTag() } });
+                const inviterWithoutR = await client.identity.createUser({ body: { externalId: uniqueTag() } });
+                inviters.push(inviterWithoutR.id!);
+                const inviterWithR = await client.identity.createUser({ body: { externalId: uniqueTag() } });
+                inviters.push(inviterWithR.id!);
 
                 // WITHOUT profiles:r: bare profiles:c is enough to even call the endpoint, but the
                 // ACTIVE-attach branch's own disclosure gate still 409s.
                 const { scoped: withoutR, keyId: keyWithoutR } = await mintCapableKey(
-                    ctxId2, inviter.id!, ['profiles:c', 'records:r'], ['member-lifecycle']);
+                    ctxId2, inviterWithoutR.id!, ['profiles:c', 'records:r'], ['member-lifecycle']);
                 try {
                     await expect(withoutR.auth.createInvite({
                         email: memberEmail, contextId: ctxId2, sendEmail: false,
@@ -351,7 +384,7 @@ describe('capabilities (granted_capabilities)', () => {
                 // WITH profiles:c+r: the attach succeeds — 201, the EXISTING member's userId, no email
                 // (nothing to accept, the identity is already live).
                 const { scoped: withR, keyId: keyWithR } = await mintCapableKey(
-                    ctxId2, inviter.id!, ['profiles:c', 'profiles:r', 'records:r'], ['member-lifecycle']);
+                    ctxId2, inviterWithR.id!, ['profiles:c', 'profiles:r', 'records:r'], ['member-lifecycle']);
                 try {
                     const attached = await withR.auth.createInvite({
                         email: memberEmail, contextId: ctxId2, sendEmail: false,
@@ -365,9 +398,9 @@ describe('capabilities (granted_capabilities)', () => {
                         client.auth.deleteAccessProfile({ contextId: ctxId2!, principalId: `usr_${memberUserId}` }));
                 }
             } finally {
-                if (inviter?.id) {
-                    await tryCleanup('inviter profile', () => client.auth.deleteAccessProfile({ contextId: ctxId2!, principalId: `usr_${inviter!.id}` }));
-                    await tryCleanup('inviter user', () => client.identity.deleteUser({ id: inviter!.id! }));
+                for (const id of inviters) {
+                    await tryCleanup('inviter profile', () => client.auth.deleteAccessProfile({ contextId: ctxId2!, principalId: `usr_${id}` }));
+                    await tryCleanup('inviter user', () => client.identity.deleteUser({ id }));
                 }
                 if (ctxId2) await tryCleanup('second context', () => client.auth.deleteAppContext({ contextId: ctxId2!, confirm: ctxId2! }));
                 if (memberUserId) {
@@ -443,7 +476,7 @@ describe('capabilities (granted_capabilities)', () => {
             let memberUserId: string | undefined;
             let originalInviteToken: string | undefined;
             let ctxId2: string | undefined;
-            let inviter: { id?: string } | undefined;
+            const inviters: string[] = [];
             try {
                 const memberEmail = `${uniqueTag()}@test.com`;
                 const invite = await client.auth.createInvite({
@@ -456,12 +489,15 @@ describe('capabilities (granted_capabilities)', () => {
 
                 ctxId2 = ('capml4' + uniqueTag()).slice(0, 31);
                 await client.auth.createAppContext({ body: { contextId: ctxId2, name: 'capabilities spec (pending attach target)' } });
-                inviter = await client.identity.createUser({ body: { externalId: uniqueTag() } });
+                const inviterWithoutU = await client.identity.createUser({ body: { externalId: uniqueTag() } });
+                inviters.push(inviterWithoutU.id!);
+                const inviterWithU = await client.identity.createUser({ body: { externalId: uniqueTag() } });
+                inviters.push(inviterWithU.id!);
 
                 // WITHOUT profiles:u: same requirement as the explicit resend endpoint — bare
                 // profiles:c+r is not enough, since attaching a PENDING row also rotates its token.
                 const { scoped: withoutU, keyId: keyWithoutU } = await mintCapableKey(
-                    ctxId2, inviter.id!, ['profiles:c', 'profiles:r', 'records:r'], ['member-lifecycle']);
+                    ctxId2, inviterWithoutU.id!, ['profiles:c', 'profiles:r', 'records:r'], ['member-lifecycle']);
                 try {
                     await expect(withoutU.auth.createInvite({
                         email: memberEmail, contextId: ctxId2, sendEmail: false,
@@ -474,7 +510,7 @@ describe('capabilities (granted_capabilities)', () => {
                 // WITH profiles:c+r+u: attaches AND rotates — same userId, a fresh token, still
                 // PENDING (nothing to accept yet, sendEmail:false here too).
                 const { scoped: withU, keyId: keyWithU } = await mintCapableKey(
-                    ctxId2, inviter.id!, ['profiles:c', 'profiles:r', 'profiles:u', 'records:r'], ['member-lifecycle']);
+                    ctxId2, inviterWithU.id!, ['profiles:c', 'profiles:r', 'profiles:u', 'records:r'], ['member-lifecycle']);
                 try {
                     const attached = await withU.auth.createInvite({
                         email: memberEmail, contextId: ctxId2, sendEmail: false,
@@ -489,9 +525,9 @@ describe('capabilities (granted_capabilities)', () => {
                         client.auth.deleteAccessProfile({ contextId: ctxId2!, principalId: `usr_${memberUserId}` }));
                 }
             } finally {
-                if (inviter?.id) {
-                    await tryCleanup('inviter profile', () => client.auth.deleteAccessProfile({ contextId: ctxId2!, principalId: `usr_${inviter!.id}` }));
-                    await tryCleanup('inviter user', () => client.identity.deleteUser({ id: inviter!.id! }));
+                for (const id of inviters) {
+                    await tryCleanup('inviter profile', () => client.auth.deleteAccessProfile({ contextId: ctxId2!, principalId: `usr_${id}` }));
+                    await tryCleanup('inviter user', () => client.identity.deleteUser({ id }));
                 }
                 if (ctxId2) await tryCleanup('second context', () => client.auth.deleteAppContext({ contextId: ctxId2!, confirm: ctxId2! }));
                 if (memberUserId) {
@@ -597,10 +633,50 @@ describe('capabilities (granted_capabilities)', () => {
                 await tryCleanup('other user', () => client.identity.deleteUser({ id: other.id! }));
             }
         });
+
+        test('a key keeps its delegation record when its holder replaces it, and the record grows by one with each delegation, up to three', async () => {
+            // The key response does not show the record, so its length is read off the documented limit: each key below is made by the
+            // one before it. Lengths: first 1 (made by the root key), second 2, its replacement 2, third 3, its replacement 3 — and that
+            // last key cannot make one for somebody else (400), while it can still replace itself.
+            const users: { id: string }[] = [];
+            const keyIds: string[] = [];
+            const actions = ['keys:c', 'records:r'];
+            const mint = async (by: VectrosClient, userId: string) => {
+                const key = await by.auth.createScopedKey({
+                    keyName: 'chain-' + uniqueTag(),
+                    tenantId: process.env.VECTROS_LIVE_TENANT_ID!,
+                    contextId: ctxId,
+                    userId,
+                });
+                keyIds.push(key.keyId!);
+                return new VectrosClient({ token: key.rawKey!, environment: process.env.VECTROS_API_BASE_URL!, fetch: rateLimitAwareFetch, maxRetries: 0 });
+            };
+            try {
+                for (let i = 0; i < 4; i++) {
+                    const user = await client.identity.createUser({ body: { externalId: uniqueTag() } });
+                    users.push({ id: user.id! });
+                    await client.auth.createAccessProfile({
+                        contextId: ctxId,
+                        body: { principalId: `usr_${user.id}`, scopes: [{ allowed_actions: actions, granted_capabilities: ['delegate-mint'] }] },
+                    });
+                }
+                const first = await mint(client, users[0].id);
+                const second = await mint(await mint(first, users[1].id), users[1].id);
+                const third = await mint(await mint(second, users[2].id), users[2].id);
+                await expect(mint(third, users[3].id)).rejects.toMatchObject({ statusCode: 400 });
+                await mint(third, users[2].id);
+            } finally {
+                for (const keyId of keyIds) await tryCleanup('key', () => client.auth.revokeScopedKey({ keyId }));
+                for (const u of users) {
+                    await tryCleanup('profile', () => client.auth.deleteAccessProfile({ contextId: ctxId, principalId: `usr_${u.id}` }));
+                    await tryCleanup('user', () => client.identity.deleteUser({ id: u.id }));
+                }
+            }
+        });
     });
 
     // -----------------------------------------------------------------------
-    // delegate-principal-stamp (0.42.0) — a CREATE may stamp a userId
+    // delegate-principal-stamp — a CREATE may stamp a userId
     // belonging to someone else in the tenant, once the SAME clause that
     // authorizes the write also explicitly names `userId` in its own
     // data_scope. Unlike delegate-mint/forensic-read/context-directory-read,
@@ -628,7 +704,7 @@ describe('capabilities (granted_capabilities)', () => {
                     scopes: [{
                         allowed_actions: ['records:c', 'records:r', 'records:u', 'schemas:c', 'schemas:r'],
                         ...(admitsUserId
-                            ? { data_scope: { userId: ['${{ any }}'] } as unknown as Record<string, Record<string, unknown>> }
+                            ? { data_scope: { userId: ['${{ any }}'] } as unknown as Vectros.ScopeClause['data_scope'] }
                             : {}),
                         granted_capabilities: grantedCapabilities,
                     }],
@@ -811,7 +887,7 @@ describe('capabilities (granted_capabilities)', () => {
                             // of its own.
                             {
                                 allowed_actions: ['records:c', 'records:r', 'schemas:c'],
-                                data_scope: { userId: ['${{ any }}'] } as unknown as Record<string, Record<string, unknown>>,
+                                data_scope: { userId: ['${{ any }}'] } as unknown as Vectros.ScopeClause['data_scope'],
                             },
                         ],
                     },
@@ -1171,15 +1247,20 @@ describe('capabilities (granted_capabilities)', () => {
         }
 
         test('without a public-keys verb the key routes are 403; public-keys:r lists but cannot issue', async () => {
-            const user = await client.identity.createUser({ body: { externalId: uniqueTag() } });
+            const userIds: string[] = [];
             try {
-                const none = await mintCapableKey(ctxId, user.id!, ['records:r'], undefined);
+                const outsider = await client.identity.createUser({ body: { externalId: uniqueTag() } });
+                userIds.push(outsider.id!);
+                const lister = await client.identity.createUser({ body: { externalId: uniqueTag() } });
+                userIds.push(lister.id!);
+
+                const none = await mintCapableKey(ctxId, outsider.id!, ['records:r'], undefined);
                 try {
                     await expect(none.scoped.auth.listPublicAppKeys({})).rejects.toMatchObject({ statusCode: 403 });
                 } finally {
                     await tryCleanup('probe key', () => client.auth.revokeScopedKey({ keyId: none.keyId }));
                 }
-                const reader = await mintCapableKey(ctxId, user.id!, ['public-keys:r'], undefined);
+                const reader = await mintCapableKey(ctxId, lister.id!, ['public-keys:r'], undefined);
                 try {
                     for (const k of await allPublicKeys(reader.scoped)) expect(k.contextId).toBe(ctxId);
                     await expect(reader.scoped.auth.createPublicAppKey({ contextId: ctxId })).rejects.toMatchObject({ statusCode: 403 });
@@ -1187,8 +1268,10 @@ describe('capabilities (granted_capabilities)', () => {
                     await tryCleanup('probe key', () => client.auth.revokeScopedKey({ keyId: reader.keyId }));
                 }
             } finally {
-                await tryCleanup('profile', () => client.auth.deleteAccessProfile({ contextId: ctxId, principalId: `usr_${user.id}` }));
-                await tryCleanup('user', () => client.identity.deleteUser({ id: user.id! }));
+                for (const id of userIds) {
+                    await tryCleanup('profile', () => client.auth.deleteAccessProfile({ contextId: ctxId, principalId: `usr_${id}` }));
+                    await tryCleanup('user', () => client.identity.deleteUser({ id }));
+                }
             }
         });
 

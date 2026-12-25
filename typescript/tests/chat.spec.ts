@@ -101,7 +101,7 @@ describe('inference: /v1/chat', () => {
     });
 
     test('explicit model parameter routes to that model (verify done.model)', async () => {
-        // Name the previous default explicitly (the default is claude-haiku-5-5 since 0.47.0) — known-available on the free plan.
+        // Name a model other than the default (claude-haiku-5-5) — known-available on the free plan.
         const model = 'claude-haiku-4-5';
         const stream = await client.inference.chatInference({
             messages: [{ role: 'user', content: 'Reply with one word: ok' }],

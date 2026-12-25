@@ -6,7 +6,7 @@
  * against:
  *
  *   POST /v1/schemas
- *   {"recordType":"task","displayName":"Task","lookupFields":["externalId"]}
+ *   {"typeName":"task","displayName":"Task","lookupFields":["externalId"]}
  *   →  HTTP 500
  *      body: {"message":"...MismatchedInputException:
  *             ...from String value ('externalId')⏎ at [Source: ...]"}
@@ -29,7 +29,7 @@ const ERR_REF = 'Vectros API error contract';
 
 /** A malformed request body that reproduces the failure mode. */
 const MALFORMED_REPRO_BODY = JSON.stringify({
-    recordType: 'task',
+    typeName: 'task',
     displayName: 'Task',
     lookupFields: ['externalId'], // should be [{fieldName: ..., unique: ...}]
 });

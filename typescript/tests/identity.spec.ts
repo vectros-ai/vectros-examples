@@ -168,7 +168,7 @@ describe('identity', () => {
             userId = user.id ?? undefined;
             await client.auth.createAppContext({ body: { contextId: ctxId, name: 'scoped-key ping spec' } });
             ctxCreated = true;
-            // A root key's identityOverride must reference a real entity (0.36.0);
+            // A root key's identityOverride must reference a real entity;
             // `org` was just created, so the profile binds this principal to it.
             await client.auth.createAccessProfile({
                 contextId: ctxId,
@@ -326,7 +326,7 @@ describe('identity', () => {
     });
 
     // -------------------------------------------------------------------
-    // 0.41.0 — POST /v1/users cross-context collision (plain echo AND
+    // POST /v1/users cross-context collision (plain echo AND
     // ?upsert=true). identity.spec.ts's own same-context echo (above) stops
     // short of the cross-context case: a confined caller's colliding user
     // must get the SAME uniform 400 whether or not it holds users:r/users:u,
@@ -449,7 +449,7 @@ describe('identity', () => {
     });
 
     // -------------------------------------------------------------------
-    // 0.41.0 — POST /v1/users?upsert=true genuine overwrite + no-op fast
+    // POST /v1/users?upsert=true genuine overwrite + no-op fast
     // path. invite-validation.spec.ts covers the PENDING/email-frozen
     // rejection paths only; neither a successful overwrite nor the
     // identical-content no-op is exercised anywhere in this suite.

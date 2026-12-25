@@ -40,7 +40,7 @@
  * The cost is real and bounded: one record, three writes, ~390 KB total, deleted at the end.
  */
 import { client } from '../src/client';
-import { uniqueTag, tryCleanup, pollUntil, expectReject } from '../src/helpers';
+import { uniqueTag, tryCleanup, pollUntil, expectReject, triggerRequest } from '../src/helpers';
 
 /** The published cap, in bytes — asserted to appear in the failure's own text. */
 const INPUT_MAX_BYTES = 224 * 1024;
@@ -104,14 +104,14 @@ describe('triggers: the projected-input size cap', () => {
         // UPDATE only: a CREATE rule could never breach the cap (see the header), and leaving one
         // declared would fire a quarter-megabyte projection on the fixture write for no reason.
         ruleName = `smoke_caprule_${uniqueTag().replace(/-/g, '_')}`;
-        const rule = await client.triggers.createTrigger({ body: {
+        const rule = await client.triggers.createTrigger(triggerRequest({ body: {
             name: ruleName,
             firingSource: { schemaId, event: 'UPDATE' },
             fields: ['big'],
             scriptRef: { name: scriptName, version: 'latest' },
             principalId: servicePrincipalId,
             scopes: [{ allowed_actions: ['folders:cr', `records:r:${recordType}`] }],
-        } });
+        } }));
         ruleId = rule.id!;
 
         // A document-bound twin of the same shape, for the write-refusal cells below. Documents

@@ -69,7 +69,7 @@ describe('invite validation', () => {
     });
 
     // -------------------------------------------------------------------
-    // 0.40.0 — invite collision against a SUSPENDED identity: uniform 409
+    // invite collision against a SUSPENDED identity: uniform 409
     // for a scoped credential, structured body for root (root can already
     // enumerate its own users, so a structured body discloses nothing new).
     // -------------------------------------------------------------------
@@ -142,7 +142,7 @@ describe('invite validation', () => {
     });
 
     // -------------------------------------------------------------------
-    // 0.44.0 — an invited user cannot reach ACTIVE by way of SUSPENDED,
+    // an invited user cannot reach ACTIVE by way of SUSPENDED,
     // bypassing invite acceptance
     // -------------------------------------------------------------------
     describe('an invited (still-PENDING) user cannot be activated via a SUSPENDED hop', () => {
@@ -193,7 +193,7 @@ describe('invite validation', () => {
         });
 
         test('access profile create rejects a roleId naming no role in the context', async () => {
-            // 0.40.0: principalId must name a real user — use one so this 400 is genuinely
+            // principalId must name a real user — use one so this 400 is genuinely
             // the dangling-roleId rejection under test, not a principalId 400 for a different
             // reason that happens to share the status code.
             const user = await client.identity.createUser({ body: { externalId: uniqueTag() } });

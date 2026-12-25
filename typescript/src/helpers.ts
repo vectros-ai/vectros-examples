@@ -532,3 +532,26 @@ export function publicAccessApiKey(): string {
     if (!key) throw new Error('VECTROS_PUBLIC_SMOKE_API_KEY, VECTROS_RUN_SMOKE_API_KEY or VECTROS_API_KEY required');
     return key;
 }
+
+/**
+ * The canonical JSON of RFC 8785 for the values a deletion certificate holds (strings, integers, booleans, objects, arrays):
+ * members sorted by key as UTF-16 code units at every level, no whitespace, strings escaped as JSON.stringify escapes them.
+ */
+export function canonicalJson(v: unknown): string {
+    if (Array.isArray(v)) return `[${v.map(canonicalJson).join(',')}]`;
+    if (v !== null && typeof v === 'object') {
+        const o = v as Record<string, unknown>;
+        return `{${Object.keys(o).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(o[k])}`).join(',')}}`;
+    }
+    return JSON.stringify(v);
+}
+
+/**
+ * A trigger request that works with SDKs before and after 1.0.0. From 1.0.0 the SDK's `createTrigger` and `updateTrigger`
+ * take the rule's fields directly in the request; earlier SDKs took them under `body`. The suite installs whichever SDK the
+ * environment publishes, so a request built here carries both forms: each SDK sends the one it knows, and the API ignores
+ * the other. Pass the request in the earlier form (`{ id?, upsert?, body }`).
+ */
+export function triggerRequest<T extends { body?: object }>(request: T): any {
+    return { ...request, ...(request.body ?? {}) };
+}

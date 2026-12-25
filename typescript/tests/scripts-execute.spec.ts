@@ -426,7 +426,7 @@ describe('scripts: an execution sees its own writes', () => {
 
         // Exactly one row carries the code — the guard refused the second write rather than letting
         // two through to collide (or, worse, letting both land).
-        const page: any = await client.records.listRecords({ type: recordType, includePayload: 'true' });
+        const page: any = await client.records.listRecords({ type: recordType, includePayload: 'true' as never });
         const withCode = (page.data ?? []).filter((r: any) => r.payload?.code === code);
         for (const r of withCode) recordIds.push(r.id);
         expect(withCode.length).toBe(1);

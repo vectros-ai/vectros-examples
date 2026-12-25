@@ -36,7 +36,36 @@
  * reading.
  */
 import { client } from '../src/client';
-import { uniqueTag, tryCleanup } from '../src/helpers';
+import { uniqueTag, tryCleanup, sleep } from '../src/helpers';
+
+/** The two 503 answers an execution gives when it could not START, each naming when to try again. */
+const NOT_STARTED_CODES = new Set(['EXECUTION_NOT_STARTED', 'EXECUTION_CONTAINER_BUSY']);
+const NOT_STARTED_MAX_ATTEMPTS = 6;
+const NOT_STARTED_MAX_WAIT_SECONDS = 10;
+
+/**
+ * Runs a script, retrying only a 503 that says the execution did not start and names a `retryAfterSeconds`:
+ * the server was still finishing an earlier script, or the request had no time left to run it, which a busy
+ * environment makes more likely. Such an execution never ran, so it is neither counted nor charged, and a
+ * retry keeps the counts below exact. Every other error, and a 503 without a retry time, fails the test at
+ * once. (A 429 for the account's concurrency limit is retried by the client's own fetch layer.)
+ */
+async function executeScriptHonouringRetryAfter(request: Parameters<typeof client.scripts.executeScript>[0]) {
+    for (let attempt = 1; ; attempt++) {
+        try {
+            return await client.scripts.executeScript(request);
+        } catch (err) {
+            const e = err as { statusCode?: number; body?: { errorCode?: string; retryAfterSeconds?: unknown } };
+            const retryAfter = e.body?.retryAfterSeconds;
+            const retryable = e.statusCode === 503
+                && NOT_STARTED_CODES.has(e.body?.errorCode ?? '')
+                && typeof retryAfter === 'number' && retryAfter >= 0;
+            if (!retryable || attempt >= NOT_STARTED_MAX_ATTEMPTS) throw err;
+            console.log(`execution did not start (${e.body?.errorCode}); retrying in ${retryAfter} s (attempt ${attempt + 1} of ${NOT_STARTED_MAX_ATTEMPTS})`);
+            await sleep(Math.min(retryAfter as number, NOT_STARTED_MAX_WAIT_SECONDS) * 1000);
+        }
+    }
+}
 
 const usedMilli = async (): Promise<number> => {
     const u = (await client.auth.getUsage()) as unknown as { credits: { usedMilli: number } };
@@ -195,7 +224,7 @@ describe('script execution time is charged, and itemised as well as counted', ()
         const before = await usageReport();
 
         for (let i = 0; i < EXECUTIONS; i++) {
-            await client.scripts.executeScript({
+            await executeScriptHonouringRetryAfter({
                 scriptRef: { name: scriptName, version: 'latest' },
                 input: { tag: uniqueTag() },
             });
@@ -210,8 +239,8 @@ describe('script execution time is charged, and itemised as well as counted', ()
         // 2. The published arithmetic, over these executions: each one's billable time is its span less
         //    the time its own billable operations earned, never below zero. This script makes no host
         //    calls, so it earns nothing and its whole span is billable. Asserted on the change rather
-        //    than on the period's totals: a period that began before 0.53.0 also holds executions
-        //    priced with the old 200 ms baseline, and one that covered its span sums as zero.
+        //    than on the period's totals: an older period can also hold executions
+        //    priced with a 200 ms baseline, and one that covered its span sums as zero.
         expect(after.execution.includedMillis - before.execution.includedMillis).toBe(0);
         expect(after.execution.billableMillis - before.execution.billableMillis)
             .toBe(after.execution.totalMillis - before.execution.totalMillis);
@@ -230,7 +259,7 @@ describe('script execution time is charged, and itemised as well as counted', ()
         //    a wrong RATE, which is what this cell is for.
         const atPublishedRate = Math.floor(after.execution.billableMillis / 100);
         expect(Math.abs(after.execution.creditsMilli - atPublishedRate)).toBeLessThanOrEqual(2);
-        // (Over the whole period, which is why the 0.53.0 change to the baseline does not matter here:
+        // (Over the whole period, which is why the baseline does not matter here:
         // `billableMillis` is the recorded billable time, whatever rule computed it.)
 
         // 4. The charge is ITEMISED, not merely counted. This is the reconciliation claim, and the
@@ -262,7 +291,7 @@ describe('script execution time is charged, and itemised as well as counted', ()
             const pushed = await client.scripts.createScript({ name, source });
             scriptIds.push(pushed.id!);
             const before = await usageReport();
-            await client.scripts.executeScript({
+            await executeScriptHonouringRetryAfter({
                 scriptRef: { name, version: 'latest' },
                 input: { tag: uniqueTag() },
             });
@@ -286,11 +315,11 @@ describe('script execution time is charged, and itemised as well as counted', ()
         // billable time changed. The comparison still fails on what it
         // exists to catch: an implementation charging noticeably MORE for more work.
         expect(working).toBeLessThanOrEqual(bare + EXECUTION_NOISE_MILLI);
-    }, 60_000);
+    }, 150_000);
 });
 
 // ---------------------------------------------------------------------------
-// POST-shaped reads meter identically to their GET equivalents (since 0.44.0).
+// POST-shaped reads meter identically to their GET equivalents.
 //
 // A handful of read endpoints happen to arrive as POST (a body-based lookup, a batch-get, a
 // full-text/semantic search) rather than GET. A read meter keyed purely on HTTP verb would accrue
@@ -383,7 +412,7 @@ describe('POST-shaped reads meter the same read counter as their GET equivalent 
 
 // ---------------------------------------------------------------------------
 // The reserved batch-lookup stub takes the free-allowance read path too, not the
-// write-credit-ceiling one (since 0.44.0).
+// write-credit-ceiling one.
 //
 // The full behaviour of these routes — a caller over its monthly credit
 // ceiling but within its free read allowance succeeds rather than getting a 402 — needs an

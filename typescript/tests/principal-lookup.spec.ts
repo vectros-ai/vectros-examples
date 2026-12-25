@@ -20,7 +20,7 @@ describe('principal-lookup', () => {
     test('same principal in two contexts surfaces in cross-context lookup', async () => {
         const ctxA = ('a' + uniqueTag()).slice(0, 31);
         const ctxB = ('b' + uniqueTag()).slice(0, 31);
-        // 0.40.0: a usr_ principalId must name a real user before an access profile can be
+        // a usr_ principalId must name a real user before an access profile can be
         // created against it.
         const user = await client.identity.createUser({ body: { externalId: uniqueTag() } });
         const principalId = `usr_${user.id}`;

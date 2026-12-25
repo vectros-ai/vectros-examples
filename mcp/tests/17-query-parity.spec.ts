@@ -9,6 +9,7 @@ import { api, parseToolResult as parse, SMOKE_TYPE, SMOKE_RANGE_FIELD } from './
  *   • record_query lookup `order` (asc/desc) controls result direction.
  *   • hybrid_search keyword-precision (`textMode`) + `requireComplete` are accepted.
  *   • hybrid_search `stopwords` takes `en` and `none`, and any other value is refused before the API is called.
+ *   • hybrid_search `stemming` takes true and false in TEXT and HYBRID, and a string is refused before the API is called.
  *
  * The ordering check isolates its own two records with a UNIQUE rank prefix, so it is
  * deterministic regardless of other records of the smoke type in the tenant.
@@ -91,6 +92,33 @@ test('hybrid_search accepts textMode + requireComplete', async (t) => {
     assert.ok(!result.isError, `hybrid_search with precision knobs must not error: ${JSON.stringify(result)}`);
     const body = parse(result);
     assert.ok(Array.isArray(body.results), 'returns a results array');
+  } finally {
+    await close();
+  }
+});
+
+test('hybrid_search takes stemming true and false, and refuses a string', async (t) => {
+  if (!process.env.VECTROS_API_KEY) {
+    t.skip('VECTROS_API_KEY not set');
+    return;
+  }
+  const { client, close } = await spawnServer();
+  try {
+    for (const mode of ['TEXT', 'HYBRID']) {
+      for (const stemming of [true, false]) {
+        const result = await client.callTool({
+          name: 'hybrid_search',
+          arguments: { query: 'platforms', mode, stemming, limit: 5 },
+        });
+        assert.ok(!result.isError, `stemming ${stemming} in ${mode} must be accepted: ${JSON.stringify(result)}`);
+        assert.ok(Array.isArray(parse(result).results), 'returns a results array');
+      }
+    }
+    const bad = await client.callTool({ name: 'hybrid_search', arguments: { query: 'platforms', stemming: 'true' } });
+    assert.equal(bad.isError, true, `stemming "true" (a string) must be refused: ${JSON.stringify(bad)}`);
+    const refusal = JSON.stringify(bad.content);
+    assert.match(refusal, /stemming/i, `the refusal names the argument: ${refusal}`);
+    assert.match(refusal, /invalid|validation|-32602/i, `an input-validation refusal: ${refusal}`);
   } finally {
     await close();
   }

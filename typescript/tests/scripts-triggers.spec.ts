@@ -13,7 +13,8 @@
  * `scripts-execute.spec.ts` covers running a script synchronously.
  */
 import { client, getScopedClient } from '../src/client';
-import { uniqueTag, tryCleanup } from '../src/helpers';
+import { rateLimitAwareFetch } from '../src/rateLimitFetch';
+import { uniqueTag, tryCleanup, triggerRequest } from '../src/helpers';
 
 describe('scripts and triggers', () => {
     const tag = uniqueTag().replace(/-/g, '_');
@@ -144,10 +145,10 @@ describe('scripts and triggers', () => {
     });
 
     // -------------------------------------------------------------------------
-    // ?name=&latest=true — one bounded read instead of draining a name's history
+    // GET /v1/scripts/latest — one bounded read instead of draining a name's history
     // -------------------------------------------------------------------------
 
-    describe('scripts?name=&latest=true — the single-newest-version shortcut', () => {
+    describe('the newest version of a name', () => {
         let newestId: string;
         let newestVersion: number;
 
@@ -162,7 +163,7 @@ describe('scripts and triggers', () => {
         });
 
         test('returns the newest version directly — a single object, not a {data,nextCursor} page', async () => {
-            const result: any = await client.scripts.listScripts({ name: scriptName, latest: true } as any);
+            const result: any = await client.scripts.getLatestScript({ name: scriptName });
             // The page envelope has a top-level `data` array; the single-object form does not.
             expect(result.data).toBeUndefined();
             expect(result.id).toBe(newestId);
@@ -171,26 +172,38 @@ describe('scripts and triggers', () => {
         });
 
         test('respects ?includeSource=true the same way the list does', async () => {
-            const withoutSource: any = await client.scripts.listScripts(
-                { name: scriptName, latest: true } as any);
+            const withoutSource: any = await client.scripts.getLatestScript({ name: scriptName });
             expect(withoutSource.source).toBeUndefined();
             expect(withoutSource.sourceOmitted).toBe(true);
 
-            const withSource: any = await client.scripts.listScripts(
-                { name: scriptName, latest: true, includeSource: true } as any);
+            const withSource: any = await client.scripts.getLatestScript(
+                { name: scriptName, includeSource: true });
             expect(withSource.sourceOmitted).toBeUndefined();
             expect(withSource.source).toContain('limit: 3');
         });
 
-        test('400s when latest=true is passed without name', async () => {
-            await expect(client.scripts.listScripts({ latest: true } as any))
+        test('400s without a name', async () => {
+            await expect(client.scripts.getLatestScript({} as any))
                 .rejects.toMatchObject({ statusCode: 400 });
         });
 
         test('404s when no version of name exists', async () => {
             const missingName = `smoke_missing_${uniqueTag().replace(/-/g, '_')}`;
-            await expect(client.scripts.listScripts({ name: missingName, latest: true } as any))
+            await expect(client.scripts.getLatestScript({ name: missingName }))
                 .rejects.toMatchObject({ statusCode: 404 });
+        });
+
+        // The SDK no longer has the `latest` parameter, but released clients send it, so this one is a plain request.
+        test('the earlier form, ?name=&latest=true on the list, still answers with the same object', async () => {
+            const query = new URLSearchParams({ name: scriptName, latest: 'true' });
+            const response = await rateLimitAwareFetch(
+                `${process.env.VECTROS_API_BASE_URL!.replace(/\/+$/, '')}/v1/scripts?${query}`,
+                { headers: { Authorization: `Bearer ${process.env.VECTROS_API_KEY}` } });
+            expect(response.status).toBe(200);
+            const result = await response.json() as any;
+            expect(result.data).toBeUndefined();
+            expect(result.id).toBe(newestId);
+            expect(result.scriptVersion).toBe(newestVersion);
         });
     });
 
@@ -259,17 +272,17 @@ describe('scripts and triggers', () => {
 
         test('a rule against a schema that has not opted in is refused', async () => {
             // Without this check the rule would exist, hold a grant, and silently never fire.
-            await expect(client.triggers.createTrigger({
+            await expect(client.triggers.createTrigger(triggerRequest({
                 body: rule({ firingSource: { schemaId: quietSchemaId, event: 'CREATE' } }),
-            })).rejects.toMatchObject({ statusCode: 400 });
+            }))).rejects.toMatchObject({ statusCode: 400 });
         });
 
         test('a manifest entry naming a verb that does not exist is refused, and the error lists the real set', async () => {
             // `folders.lookup` is the sharp case: it reads as obviously valid by analogy with
             // `documents.lookup`, and there is no `/v1/folders/lookup` endpoint for it to mirror.
-            await expect(client.triggers.createTrigger({
+            await expect(client.triggers.createTrigger(triggerRequest({
                 body: rule({ manifest: ['folders.lookup'] }),
-            })).rejects.toMatchObject({
+            }))).rejects.toMatchObject({
                 statusCode: 400,
                 body: expect.objectContaining({
                     message: expect.stringContaining('documents.lookup'),
@@ -278,9 +291,9 @@ describe('scripts and triggers', () => {
         });
 
         test('a manifest of real verbs is accepted', async () => {
-            const created = await client.triggers.createTrigger({
+            const created = await client.triggers.createTrigger(triggerRequest({
                 body: rule({ manifest: ['records.query', 'documents.get', 'folders.create'] }),
-            });
+            }));
             triggerIds.push(created.id!);
             expect(created.manifest).toEqual(
                 expect.arrayContaining(['records.query', 'documents.get', 'folders.create']),
@@ -290,20 +303,20 @@ describe('scripts and triggers', () => {
         test('${{ self.* }} is refused in a trigger grant', async () => {
             // It resolves against the TRIGGER PRINCIPAL's identity rather than the author's, so the
             // reach it describes is not bounded by the author's own.
-            await expect(client.triggers.createTrigger({
+            await expect(client.triggers.createTrigger(triggerRequest({
                 body: rule({
                     scopes: [{
                         allowed_actions: ['records:r'],
                         data_scope: { userId: ['${{ self.userId }}'] },
                     }],
                 }),
-            })).rejects.toMatchObject({ statusCode: 400 });
+            }))).rejects.toMatchObject({ statusCode: 400 });
         });
 
         test('a rule with neither roleIds nor scopes has no grant to run as', async () => {
-            await expect(client.triggers.createTrigger({
+            await expect(client.triggers.createTrigger(triggerRequest({
                 body: rule({ scopes: undefined }),
-            })).rejects.toMatchObject({ statusCode: 400 });
+            }))).rejects.toMatchObject({ statusCode: 400 });
         });
 
         // ── A trigger's grant may not carry a control-plane verb without a dedicated capability ──
@@ -316,9 +329,9 @@ describe('scripts and triggers', () => {
             })) as { token: string };
             const scoped = getScopedClient(minted.token);
 
-            await expect(scoped.triggers.createTrigger({
+            await expect(scoped.triggers.createTrigger(triggerRequest({
                 body: rule({ scopes: [{ allowed_actions: ['users:r'] }] }),
-            })).rejects.toMatchObject({
+            }))).rejects.toMatchObject({
                 statusCode: 403,
                 body: expect.objectContaining({ message: expect.stringContaining('trigger-control-plane-grant') }),
             });
@@ -330,9 +343,9 @@ describe('scripts and triggers', () => {
             })) as { token: string };
             const scoped = getScopedClient(minted.token);
 
-            await expect(scoped.triggers.createTrigger({
+            await expect(scoped.triggers.createTrigger(triggerRequest({
                 body: rule({ scopes: [{ allowed_actions: ['*'] }] }),
-            })).rejects.toMatchObject({
+            }))).rejects.toMatchObject({
                 statusCode: 403,
                 body: expect.objectContaining({ message: expect.stringContaining('trigger-control-plane-grant') }),
             });
@@ -341,9 +354,9 @@ describe('scripts and triggers', () => {
         test('a grant declaring only ordinary resource scopes is unaffected by the control-plane gate', async () => {
             // No regression on the common case — the default `rule()` grant (`records:r`) must keep
             // working, including for a caller that holds no capability at all.
-            const created = await client.triggers.createTrigger({
+            const created = await client.triggers.createTrigger(triggerRequest({
                 body: rule({ scopes: [{ allowed_actions: ['records:r'] }] }),
-            });
+            }));
             triggerIds.push(created.id!);
             expect(created.id).toBeTruthy();
         });
@@ -400,9 +413,9 @@ describe('scripts and triggers', () => {
 
             test('setting principalId to a DIFFERENT principal is refused without delegate-principal-stamp', async () => {
                 const scoped = await scopedAsSelf();
-                await expect(scoped.triggers.createTrigger({
+                await expect(scoped.triggers.createTrigger(triggerRequest({
                     body: rule({ principalId: otherPrincipalId }),
-                })).rejects.toMatchObject({
+                }))).rejects.toMatchObject({
                     statusCode: 403,
                     body: expect.objectContaining({ message: expect.stringContaining('delegate-principal-stamp') }),
                 });
@@ -410,9 +423,9 @@ describe('scripts and triggers', () => {
 
             test('setting principalId to the CALLER\'S OWN identity needs no capability', async () => {
                 const scoped = await scopedAsSelf();
-                const created = await scoped.triggers.createTrigger({
+                const created = await scoped.triggers.createTrigger(triggerRequest({
                     body: rule({ principalId: selfPrincipalId }),
-                });
+                }));
                 triggerIds.push(created.id!);
                 expect(created.principalId).toBe(selfPrincipalId);
             });
@@ -427,13 +440,13 @@ describe('scripts and triggers', () => {
         let ruleId: string;
 
         beforeAll(async () => {
-            const created = await client.triggers.createTrigger({ body: {
+            const created = await client.triggers.createTrigger(triggerRequest({ body: {
                 name: `smoke_pin_${uniqueTag().replace(/-/g, '_')}`,
                 firingSource: { schemaId: firingSchemaId, event: 'CREATE' },
                 fields: [],   // REQUIRED: what the rule projects into input.record ([] = identity only)
                 scriptRef: { name: scriptName, version: 'latest' },
                 scopes: [{ allowed_actions: ['records:r'] }],
-            } as any });   // `as any` until the installed SDK declares `fields`
+            } }));
             ruleId = created.id!;
             triggerIds.push(ruleId);
         });
@@ -527,13 +540,13 @@ describe('scripts and triggers', () => {
         });
 
         test('a rule PINNED to a specific version blocks deleting that exact version', async () => {
-            const pinned = await client.triggers.createTrigger({ body: {
+            const pinned = await client.triggers.createTrigger(triggerRequest({ body: {
                 name: `smoke_pin_v1_${uniqueTag().replace(/-/g, '_')}`,
                 firingSource: { schemaId: firingSchemaId, event: 'CREATE' },
                 fields: [],
                 scriptRef: { name: delScriptName, version: '1' },
                 scopes: [{ allowed_actions: ['records:r'] }],
-            } as any });
+            } as any }));
             triggerIds.push(pinned.id!);
 
             await expect(client.scripts.deleteScript({ id: v1Id })).rejects.toMatchObject({
@@ -546,13 +559,13 @@ describe('scripts and triggers', () => {
 
             // Re-point the rule at a different version — the 409 is not a permanent lock, only a
             // consequence of the CURRENT reference.
-            await client.triggers.updateTrigger({ id: pinned.id!, body: {
+            await client.triggers.updateTrigger(triggerRequest({ id: pinned.id!, body: {
                 name: pinned.name,
                 firingSource: { schemaId: firingSchemaId, event: 'CREATE' },
                 scriptRef: { name: delScriptName, version: '2' },
                 fields: [],
                 scopes: [{ allowed_actions: ['records:r'] }],
-            } as any });
+            } as any }));
 
             await client.scripts.deleteScript({ id: v1Id });
             await expect(client.scripts.getScript({ id: v1Id })).rejects.toMatchObject({ statusCode: 404 });
@@ -566,13 +579,13 @@ describe('scripts and triggers', () => {
 
         test('a rule referencing "latest" blocks deleting the CURRENT newest version', async () => {
             // v2 is the current latest of delScriptName at this point (v1 was deleted above).
-            const latestRule = await client.triggers.createTrigger({ body: {
+            const latestRule = await client.triggers.createTrigger(triggerRequest({ body: {
                 name: `smoke_latest_${uniqueTag().replace(/-/g, '_')}`,
                 firingSource: { schemaId: firingSchemaId, event: 'CREATE' },
                 fields: [],
                 scriptRef: { name: delScriptName, version: 'latest' },
                 scopes: [{ allowed_actions: ['records:r'] }],
-            } as any });
+            } as any }));
             triggerIds.push(latestRule.id!);
 
             await expect(client.scripts.deleteScript({ id: v2Id })).rejects.toMatchObject({

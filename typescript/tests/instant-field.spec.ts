@@ -225,8 +225,8 @@ describe('instant field type', () => {
         const status = await captureStatus(client.schemas.updateSchema({ id: schemaId, body: {
             typeName: recordType,
             displayName: current.displayName ?? 'Smoke Test Shift (instant)',
-            indexMode: current.indexMode,
-            allowedSurfaces: current.allowedSurfaces ?? ['record'],
+            indexMode: 'HYBRID',
+            allowedSurfaces: ['record'],
             fields,
             lookupFields: current.lookupFields ?? [],
         } }));
@@ -240,8 +240,8 @@ describe('instant field type', () => {
         const status = await captureStatus(client.schemas.updateSchema({ id: schemaId, body: {
             typeName: recordType,
             displayName: current.displayName ?? 'Smoke Test Shift (instant)',
-            indexMode: current.indexMode,
-            allowedSurfaces: current.allowedSurfaces ?? ['record'],
+            indexMode: 'HYBRID',
+            allowedSurfaces: ['record'],
             fields,
             lookupFields: current.lookupFields ?? [],
         } }));
@@ -455,7 +455,7 @@ describe('instant field type: public view', () => {
         const schema = await call('POST', '/v1/schemas', {
             typeName, displayName: 'Instant public view probe', indexMode: 'NONE', allowedSurfaces: ['record'],
             fields: [{ fieldId: 'title', fieldType: 'string' }, { fieldId: 'startsAt', fieldType: 'instant' }],
-            publicView: { mode: 'projection', ownedBy: ['scope:org'], fields: ['title', 'startsAt'] },
+            erasedWith: ['scope:org'], publicView: { mode: 'projection', fields: ['title', 'startsAt'] },
         });
         if (schema.status === 409 && schema.body.errorCode === 'PUBLIC_ACCESS_NOT_ENABLED') {
             throw new Error('PRECONDITION: public access is not turned on for this account; the account owner must enable it before this test can run.');

@@ -25,6 +25,8 @@ test('MCP handshake + tools/list returns expected catalog', async () => {
     'record_batch_get',
     // record_batch_write (wraps POST /v1/records/batch)
     'record_batch_write',
+    // record_aggregate (wraps POST /v1/records/aggregate)
+    'record_aggregate',
     // data-plane I/O (group 2)
     'document_query',
     // data-plane I/O (group 3)

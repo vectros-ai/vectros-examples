@@ -9,6 +9,29 @@
 import { client, getTestTenantClient, getScopedClient } from '../src/client';
 import { uniqueTag, pollUntilIndexed, tryCleanup, collectStream } from '../src/helpers';
 
+/** /documents/{id}/ask refuses a document whose text is over 32K estimated tokens, estimated at 4 bytes a token: 128 KB. */
+const ASK_CAP_BYTES = 32_000 * 4;
+const OVERSIZED_SENTENCE =
+    'Lorem ipsum dolor sit amet consectetur adipiscing elit sed do ' +
+    'eiusmod tempor incididunt ut labore et dolore magna aliqua ut enim ' +
+    'ad minim veniam quis nostrud exercitation ullamco laboris nisi.';
+const OVERSIZED_REPEATS = 1_000;
+const OVERSIZED_BODY = new Array(OVERSIZED_REPEATS).fill(OVERSIZED_SENTENCE).join(' ');  // ~193 KB, 1.5x the cap
+
+/**
+ * How long a HYBRID document may take to reach INDEXED. Its text is embedded in chunks of about 384 words that
+ * overlap by 37 (512 and 50 tokens, at about 1.33 tokens a word), so each chunk after the first adds 347 words.
+ * The indexer paces embedding calls at about one a second per document, so the wait is the chunk count in
+ * seconds, plus half again and a minute for queueing and the text index. That is headroom, not a bound: sustained
+ * throttling slows the pacing further.
+ */
+function indexingTimeoutMs(text: string): number {
+    const words = text.split(/\s+/).length;
+    const chunks = words <= 384 ? 1 : 1 + Math.ceil((words - 384) / 347);
+    const pacedSeconds = chunks / 1.0;
+    return Math.ceil(pacedSeconds * 1.5 + 60) * 1000;
+}
+
 interface MintedToken { token: string; expiresAt: number; }
 
 // The cross-tenant test needs a second tenant's key. Every Vectros account has
@@ -64,18 +87,15 @@ describe('inference: /v1/documents/{id}/ask', () => {
         // the 32K cap. Backend rejects with 413 BEFORE opening the stream
         // (no 8-null-byte prelude). Critical: the rejection happens BEFORE
         // any credits are charged.
-        const bigBody = new Array(2000).fill(
-            'Lorem ipsum dolor sit amet consectetur adipiscing elit sed do ' +
-            'eiusmod tempor incididunt ut labore et dolore magna aliqua ut enim ' +
-            'ad minim veniam quis nostrud exercitation ullamco laboris nisi.'
-        ).join(' ');  // ~256 KB total
+        const bigBody = OVERSIZED_BODY;
+        expect(bigBody.length).toBeGreaterThan(ASK_CAP_BYTES);
         const bigDoc = await client.documents.ingestDocument({ body: {
             title: 'Oversized Ask Doc ' + uniqueTag(),
             text: bigBody,
             indexMode: 'HYBRID',
         } });
         try {
-            await pollUntilIndexed(bigDoc.id!, 'document', 120_000);
+            await pollUntilIndexed(bigDoc.id!, 'document', indexingTimeoutMs(bigBody));
             await expect(client.inference.documentAsk({
                 id: bigDoc.id!,
                 prompt: 'Summarize this doc.',
@@ -84,7 +104,7 @@ describe('inference: /v1/documents/{id}/ask', () => {
         } finally {
             await tryCleanup('delete oversized doc', () => client.documents.deleteDocument({ id: bigDoc.id! }));
         }
-    });
+    }, indexingTimeoutMs(OVERSIZED_BODY) + 60_000);
 
     test('non-existent document returns 404', async () => {
         const fakeId = '00000000-0000-0000-0000-' + uniqueTag().replace(/[^0-9a-f]/g, '').padEnd(12, '0').substring(0, 12);

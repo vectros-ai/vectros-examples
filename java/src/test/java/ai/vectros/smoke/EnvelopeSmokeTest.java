@@ -22,7 +22,7 @@ class EnvelopeSmokeTest {
     @Test
     void appContextsListEnvelope() {
         AppContextPage page = Smoke.live().auth().listAppContexts(
-            ListAppContextsRequest.builder().limit(5L).build());
+            ListAppContextsRequest.builder().limit(5).build());
         assertNotNull(page);
         // getData()/getNextCursor() are the envelope accessors; both must exist.
         assertNotNull(page.getData());
@@ -40,7 +40,7 @@ class EnvelopeSmokeTest {
     @Test
     void recordsListEnvelope() {
         var page = Smoke.live().records().listRecords(
-            ListRecordsRequest.builder().type("any").limit(5L).build());
+            ListRecordsRequest.builder().type("any").limit(5).build());
         assertNotNull(page);
         assertNotNull(page.getData());
         assertNotNull(page.getNextCursor());
@@ -50,7 +50,7 @@ class EnvelopeSmokeTest {
     void accessProfilesListEnvelope() {
         // access profiles are listed per-context; the default context always exists.
         var page = Smoke.live().auth().listAccessProfiles("default",
-            ListAccessProfilesRequest.builder().limit(5L).build());
+            ListAccessProfilesRequest.builder().limit(5).build());
         assertNotNull(page);
         assertNotNull(page.getData());
         assertNotNull(page.getNextCursor());
@@ -59,10 +59,10 @@ class EnvelopeSmokeTest {
     @Test
     void nextCursorPaginatesWhenPresent() {
         VectrosApiClient c = Smoke.live();
-        AppContextPage first = c.auth().listAppContexts(ListAppContextsRequest.builder().limit(1L).build());
+        AppContextPage first = c.auth().listAppContexts(ListAppContextsRequest.builder().limit(1).build());
         if (first.getNextCursor().isPresent()) {
             AppContextPage second = c.auth().listAppContexts(
-                ListAppContextsRequest.builder().limit(1L).startFrom(first.getNextCursor().get()).build());
+                ListAppContextsRequest.builder().limit(1).startFrom(first.getNextCursor().get()).build());
             assertNotNull(second.getData());
         }
     }

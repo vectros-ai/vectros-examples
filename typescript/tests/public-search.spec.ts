@@ -4,8 +4,9 @@
  * A type whose public view offers `text` search can be searched by anyone holding one of its app context's publishable keys,
  * with no sign-in. This spec runs that path end to end, through the edge, on the account the key belongs to:
  *
- *   1. it creates a `projection` type (title, a filterable number `seats` and a filterable date `day` public, phone private) that offers `text` search, with `cacheSeconds: 0` so no
- *      answer is ever served from the edge cache, and publishes one record of it;
+ *   1. it creates a `projection` type (title, a filterable number `seats`, a filterable date `day` and four more filterable numbers
+ *      `n3`-`n6` public, phone private) that offers `text` search, with `cacheSeconds: 0` so no answer is ever served from the edge
+ *      cache, and publishes one record of it; the view reports its search window ready (`windowState`), on create and on a re-read;
  *   2. it uses an ACTIVE browser key (`pub_...`) of the default app context when one exists, and issues one only when none does;
  *   3. an anonymous search with that key finds the record by a word in its title, and the hit carries only the public fields
  *      (never the private one, never the record id);
@@ -16,8 +17,15 @@
  *      negative value in a set once matched every record in text mode);
  *   5. the match options run on the keyword index: `textMode=and` needs every word; `textMode=phrase` needs the words in order,
  *      `slop` positions apart at most; a common English word such as `and` is left out of an `and` match unless `stopwords=none`;
+ *      a text search matches another form of a word (`cleanups` for `cleanup`) by default and with `stemming=true`, not with
+ *      `stemming=false`, and `stemming` takes only `true` or `false`; `highlight=true` marks the matched word in the served title
+ *      (as UTF-16 offsets, stemmed as the search was) and takes only `true` or `false`;
  *      `minSimilarity` and `minTextRelevance` (semantic and hybrid only) are refused on this text-only type;
- *   6. the same search with a forged key (the key with one character of its signature changed) is refused `403 PUBLIC_KEY_INVALID`.
+ *   6. the request limits, each at its boundary and one past it: five fields with a range, set or exclusion filter (a sixth is
+ *      refused), 25 values in a set, and a q of 32 words and of 512 characters; a refusal is a 400 naming the limit;
+ *   7. the same search with a forged key (the key with one character of its signature changed) is refused `403 PUBLIC_KEY_INVALID`;
+ *   8. the text searches it made are counted in `GET /v1/usage` as public text searches (`search.publicQueries.text`), with the credits
+ *      they were charged, and those credits are on the `credits.breakdown.publicSearch` line.
  *
  * The type offers `text` search only, so the filters here run on the keyword index; the vector index is not exercised by this spec.
  *
@@ -157,18 +165,28 @@ describe('public search: an anonymous search with a publishable key', () => {
                 { fieldId: 'phone', fieldType: 'string' },
                 { fieldId: 'seats', fieldType: 'number', filterable: true },
                 { fieldId: 'day', fieldType: 'date', filterable: true },
+                // four more public filterable numbers: five fields filter at the limit, and a sixth is one past it
+                { fieldId: 'n3', fieldType: 'number', filterable: true },
+                { fieldId: 'n4', fieldType: 'number', filterable: true },
+                { fieldId: 'n5', fieldType: 'number', filterable: true },
+                { fieldId: 'n6', fieldType: 'number', filterable: true },
             ],
-            publicView: { mode: 'projection', ownedBy: ['scope:org'], fields: ['title', 'seats', 'day'], search: ['text'], cacheSeconds: 0 },
+            erasedWith: ['scope:org'], publicView: { mode: 'projection', fields: ['title', 'seats', 'day', 'n3', 'n4', 'n5', 'n6'], search: ['text'], cacheSeconds: 0 },
         });
         assertPreconditions(type);
         expectStatus(type, 201);
         schemaId = type.body.id as string;
         expect(type.body.publicView.search).toEqual(['text']);
+        // a view that offers search states its publish-time window; a type created with search on is ready at once
+        expect(type.body.publicView.windowState).toEqual({ status: 'ready' });
+        const reread = await call('GET', `/v1/schemas/${schemaId}`);
+        expectStatus(reread, 200);
+        expect(reread.body.publicView.windowState).toEqual({ status: 'ready' });
 
         // a word no other record holds, so the hit can only be this record
         const word = `dunes${uniqueTag().replace(/[^a-z0-9]/gi, '').toLowerCase()}`;
         const created = await call('POST', '/v1/records', {
-            typeName, schemaId, scopes: [`org:${orgId}`], payload: { title: `Beach cleanup at the ${word}`, phone: '07700 900123', seats: 40, day: '2027-01-09' },
+            typeName, schemaId, scopes: [`org:${orgId}`], payload: { title: `Beach cleanup at the ${word}`, phone: '07700 900123', seats: 40, day: '2027-01-09', n3: 3, n4: 4, n5: 5, n6: 6 },
         });
         expectStatus(created, 201);
         recordId = created.body.id as string;
@@ -192,6 +210,11 @@ describe('public search: an anonymous search with a publishable key', () => {
         }
         expect(appKey).toMatch(/^pub_/);
 
+        // public searches are counted by mode in the usage report; read the text count before the first search
+        const usageBefore = await call('GET', '/v1/usage');
+        expectStatus(usageBefore, 200);
+        const publicTextBefore = Number(usageBefore.body.search?.publicQueries?.text?.count ?? 0);
+
         // the copy is indexed shortly after the write, and a new key reaches the edge shortly after its issue: poll until the hit shows
         let found: Reply = { status: 0, body: {} };
         const deadline = Date.now() + 120_000;
@@ -206,7 +229,7 @@ describe('public search: an anonymous search with a publishable key', () => {
         expect(hit).toBeDefined();
         expect(hit!.type).toBe(typeName);
         expect(hit!.fields).toMatchObject({ title: `Beach cleanup at the ${word}`, seats: 40 });
-        expect(Object.keys(hit!.fields).sort()).toEqual(['day', 'seats', 'title']);
+        expect(Object.keys(hit!.fields).sort()).toEqual(['day', 'n3', 'n4', 'n5', 'n6', 'seats', 'title']);
         expect(JSON.stringify(found.body)).not.toContain('07700');
         expect(JSON.stringify(found.body)).not.toContain(recordId);
 
@@ -235,6 +258,34 @@ describe('public search: an anonymous search with a publishable key', () => {
             expectStatus(r, 200);
             expect(holds(r)).toBe(false);
         }
+        // the request limits, each at its boundary and one past it (a refusal is a 400 before any search runs):
+        // five fields with a range, set or exclusion; 25 values in a set; a q of 512 characters and of 32 words
+        const fiveFields = { 'seats.from': '40', 'day.from': '2027-01-01', 'n3.in': '3', 'n4.ne': '9', 'n5.to': '5' };
+        const five = await search(appKey, typeName, word, fiveFields);
+        expectStatus(five, 200);
+        expect(holds(five)).toBe(true);
+        const six = await search(appKey, typeName, word, { ...fiveFields, 'n6.ne': '9' });
+        expectStatus(six, 400);
+        expect(JSON.stringify(six.body)).toContain('At most 5 fields');
+        const values = (n: number) => [40, ...Array.from({ length: n - 1 }, (_, i) => 1000 + i)].join(',');
+        const set25 = await search(appKey, typeName, word, { 'seats.in': values(25) });
+        expectStatus(set25, 200);
+        expect(holds(set25)).toBe(true);
+        const set26 = await search(appKey, typeName, word, { 'seats.in': values(26) });
+        expectStatus(set26, 400);
+        expect(JSON.stringify(set26.body)).toContain('filter.seats.in holds at most 25 values');
+        const words = (n: number) => [word, ...Array.from({ length: n - 1 }, (_, i) => `w${i}`)].join(' ');
+        expectStatus(await search(appKey, typeName, words(32)), 200);
+        const words33 = await search(appKey, typeName, words(33));
+        expectStatus(words33, 400);
+        expect(JSON.stringify(words33.body)).toContain('q is at most 32 words');
+        // n characters in all: the word, then words of up to 100 letters (so the q stays well under 32 words)
+        const chars = (n: number) => (word + ' ' + 'x'.repeat(n - word.length - 1)).replace(/x{100}(?=x)/g, (m) => m.slice(0, 99) + ' ');
+        expectStatus(await search(appKey, typeName, chars(512)), 200);
+        const chars513 = await search(appKey, typeName, chars(513));
+        expectStatus(chars513, 400);
+        expect(JSON.stringify(chars513.body)).toContain('q is at most 512 characters');
+
         // The publish-time window, over the served publishedAt (this type was created with search on, so it is ready at once).
         // A one-millisecond window at the hit's own publishedAt keeps it; one a millisecond later drops it; a reversed window is a 400.
         expect(typeof hit!.publishedAt).toBe('string');
@@ -267,6 +318,9 @@ describe('public search: an anonymous search with a publishable key', () => {
             [`${word} cleanup`, { textMode: 'phrase' }, false, 'phrase: out of order'],
             ['beach at', { textMode: 'phrase', slop: '1' }, true, 'phrase with slop 1: one word between'],
             ['beach at', { textMode: 'phrase' }, false, 'phrase with no slop: adjacent only'],
+            ['cleanups', {}, true, 'text stems by default: "cleanups" finds "cleanup"'],
+            ['cleanups', { stemming: 'true' }, true, 'stemming=true: another form of the word'],
+            ['cleanups', { stemming: 'false' }, false, 'stemming=false: only the word as written'],
         ];
         for (const [q, options, expected, why] of matchCases) {
             const r = await search(appKey, typeName, q, {}, options);
@@ -274,6 +328,29 @@ describe('public search: an anonymous search with a publishable key', () => {
             // the type holds this one record, so each case reads only whether it is on the page
             if (holds(r) !== expected) throw new Error(`${why}: q=${q} ${JSON.stringify(options)} expected the record ${expected ? 'found' : 'not found'}`);
         }
+        // the message is checked: a server that does not know the parameter answers the same code, with "Unknown query parameter"
+        const badStemming = await search(appKey, typeName, word, {}, { stemming: 'yes' });
+        expectStatus(badStemming, 400);
+        expect(badStemming.body.errorCode).toBe('PUBLIC_REQUEST_INVALID');
+        expect(badStemming.body.message).toBe('stemming is true or false.');
+        // highlight=true marks where the words of q are in the served title, as UTF-16 offsets; stemmed in text by default, so
+        // "cleanups" marks "cleanup"; a field with no match is left out, and without the parameter no highlights are sent
+        for (const q of ['cleanup', 'cleanups']) {
+            const lit = await search(appKey, typeName, q, {}, { highlight: 'true' });
+            expectStatus(lit, 200);
+            const item = lit.body.data[0];
+            const title: string = item.fields.title;
+            const spans: [number, number][] = item.highlights?.title ?? [];
+            // q is part of the comparison so that a failure says which query it was
+            expect({ q, words: spans.map(([s, e]) => title.slice(s, e).toLowerCase()) }).toEqual({ q, words: ['cleanup'] });
+        }
+        const plainPage = await search(appKey, typeName, 'cleanup', {}, {});
+        expectStatus(plainPage, 200);
+        expect(plainPage.body.data[0].highlights).toBeUndefined();
+        const badHighlight = await search(appKey, typeName, word, {}, { highlight: 'yes' });
+        expectStatus(badHighlight, 400);
+        expect(badHighlight.body.errorCode).toBe('PUBLIC_REQUEST_INVALID');
+        expect(badHighlight.body.message).toBe('highlight is true or false.');
         const badMode = await search(appKey, typeName, word, {}, { textMode: 'complex' });
         expectStatus(badMode, 400);
         expect(badMode.body.errorCode).toBe('PUBLIC_REQUEST_INVALID');
@@ -294,5 +371,22 @@ describe('public search: an anonymous search with a publishable key', () => {
         expectStatus(refused, 403);
         expect(refused.body.errorCode).toBe('PUBLIC_KEY_INVALID');
         expect(JSON.stringify(refused.body)).not.toContain(word);
-    }, 240_000);
+
+        // The text searches above are in the usage report as public TEXT searches, with the credits they were charged, and
+        // charged on the publicSearch line (never in search.queries, which counts searches made with an API key). The ledger write
+        // is read back by the report shortly after the search: poll for it.
+        let usage: Reply = usageBefore;
+        const usageDeadline = Date.now() + 60_000;
+        while (Date.now() < usageDeadline) {
+            usage = await call('GET', '/v1/usage');
+            expectStatus(usage, 200);
+            if (Number(usage.body.search?.publicQueries?.text?.count ?? 0) > publicTextBefore) break;
+            await sleep(3_000);
+        }
+        const publicText = usage.body.search?.publicQueries?.text;
+        expect(publicText).toBeDefined();   // search.publicQueries.text in GET /v1/usage
+        expect(Number(publicText.count)).toBeGreaterThan(publicTextBefore);
+        expect(Number(publicText.creditsMilli)).toBeGreaterThan(0);
+        expect(Number(usage.body.credits?.breakdown?.publicSearchMilli)).toBeGreaterThanOrEqual(Number(publicText.creditsMilli));
+    }, 300_000);
 });

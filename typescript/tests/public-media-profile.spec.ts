@@ -235,7 +235,6 @@ describe('public-media document types', () => {
     });
 
     test('a plain upload without size is refused (size is required for every upload); with size it is bound', async () => {
-        // API 0.51.0 or later.
         expectRefused(await call('POST', '/v1/documents/upload', {
             fileName: 'u.txt', fileType: 'text/plain', schemaId: plainSchemaId,
         }), 400, 'SIZE_REQUIRED');
