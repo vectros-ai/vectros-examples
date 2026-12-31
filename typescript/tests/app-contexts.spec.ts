@@ -57,7 +57,7 @@ const ROW_DRAIN_TIMEOUT_MS = 6 * 60_000;
 /**
  * Time a poll may add to its own deadline by waiting out 429s (each wait
  * extends that poll's deadline), counted into the Jest timeout so the poll's
- * own labelled failure, not Jest's, ends a slow run.
+ * own labeled failure, not Jest's, ends a slow run.
  */
 const RATE_LIMIT_ALLOWANCE_MS = 4 * 60_000;
 

@@ -1,7 +1,7 @@
 /**
  * triggers-input-cap.spec.ts — the 224 KB ceiling on a trigger's projected input.
  *
- * When a rule's `record` (plus `previous`, on an UPDATE) exceeds 224 KB serialised, the firing is
+ * When a rule's `record` (plus `previous`, on an UPDATE) exceeds 224 KB serialized, the firing is
  * NOT run and is recorded as an `INPUT_TOO_LARGE` trigger failure naming the size and the limit.
  *
  * ── WHY THIS IS WORTH A DEDICATED SPEC ───────────────────────────────────────────────────────

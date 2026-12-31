@@ -5,6 +5,48 @@ adheres to [Semantic Versioning](https://semver.org). The version below is the
 release version of this examples collection; each language example pins a
 published Vectros SDK independently.
 
+## 1.1.0 — 2026-12-30
+
+### Added
+
+- **`web-app/`: a small web app to start from.** People sign themselves up, everyone who signs in reads and searches the listings, and
+  only a listing's owner edits it. It has no server and no API key. `npm run verify-sign-in` proves to Vectros that the Auth0 account is
+  yours, with no token to copy. The README gives the setup commands one per line, because Windows PowerShell 5.1 does not accept `&&`.
+
+New TypeScript examples and checks. Those marked *(1.1.0)* need a Vectros API 1.1.0 or later:
+
+- **`records-set-if`** and **`records-delete-if`** *(1.1.0)*: one claim wins out of many made at the same time, and a record is
+  deleted only while it still meets its condition. `records-set-if` also covers `records.check` in a script, and a condition marked
+  `retryable`.
+- **`documents-ocr`** *(1.1.0)*: text is read from a scanned PDF and from the scanned pages of a mixed PDF. Each page read is charged.
+- **`trigger-schedule`** *(1.1.0)*: trigger rules with a `schedule`: what a schedule accepts and refuses, pausing and resuming, and a
+  real scheduled run.
+- **`public-token-required`** *(1.1.0)*: browser keys that require a signed token (`tokenMode: "required"`). Requests without a valid
+  token are refused, and the token's filters narrow a read and a list.
+- **`migrations`** *(1.1.0)*: a dry run and a real migration of a type's records.
+- **`records-restore`** and **`records-masked-update`**: a change to a record is undone from its version history, and a sensitive
+  value sent back as `[redacted]` on an update is kept.
+- **`runs`** *(1.1.0)* also runs Python in the code sandbox, copies a list into it, and checks that two sandbox runs draw different
+  random numbers.
+- **`erasure-requests`** *(1.1.0)* asks for `retainedRows: "clearAttribution"` and checks that the shared record is kept and no longer
+  names the erased user as an owner. It also checks what the erasure charged in its own app context, repeats a request under one
+  `Idempotency-Key`, and checks that the script errors about an erased record are deleted.
+- **`trigger-firing`** *(1.1.0)* starts a failed run again after its script is fixed, and reads the charge for the start.
+- **`billing-exact`** *(1.1.0)* checks the charge for a record check in a script, also when the run fails.
+- **`lookup-addition`** *(1.1.0)* checks what a dry run of a schema backfill costs.
+- **`documents-upload`** and **`rag`** *(1.1.0)* check `indexCoverage`.
+
+### Changed
+
+- **The examples target SDK 1.1.0** (`^1.1.0`, `vectros>=1.1.0,<2.0.0`, Java `1.1.0`).
+- **`models`** (TypeScript) expects `claude-sonnet-5-6` in the list of models.
+- **`mcp-server`:** the examples expect the short index that `list_schemas` returns, and the full definition of one type with `recordType`.
+  They need `@vectros-ai/mcp-server` 1.1.0 or later.
+- The erasure smoke test no longer stops at the first lost connection of its long wait: up to five in a row are ridden out. An error
+  answer still fails at once. `connection-failures.unit` checks this offline.
+- **`billing-exact`:** its comments say why the credit breakdown does not add up exactly to `credits.used`.
+- The CLI README says to sign in with `vectros login` first, and no longer links to a page that does not exist.
+
 ## 1.0.1 — 2026-12-26
 
 ### Changed

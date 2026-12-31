@@ -31,7 +31,7 @@ import vectros
 
 # The shared fixtures live beside this suite in the repository. A checkout that carries only this
 # directory (the published examples) has none: the suite then skips, saying so. Inside the repository
-# (recognised by the example assembler beside the smoke tests) a missing fixture is a failure.
+# (recognized by the example assembler beside the smoke tests) a missing fixture is a failure.
 _HERE = Path(__file__).resolve()
 _FIXTURE_FILE = _HERE.parents[2] / "fixtures" / "sse-tolerance" / "scenarios.json"
 _IN_REPOSITORY = (_HERE.parents[3] / "pipelines" / "examples-assemble.sh").exists()

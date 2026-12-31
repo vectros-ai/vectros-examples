@@ -144,8 +144,8 @@ test('document_query lookup mode returns the {data,nextCursor} envelope (no matc
     let type: string | undefined;
     let field: string | undefined;
     for (const s of schemas) {
-      const lookups = s.lookupFields as Array<{ fieldName?: string }> | undefined;
-      const fieldName = lookups?.find((l) => typeof l.fieldName === 'string')?.fieldName;
+      // An entry with a comma is a lookup over several fields.
+      const fieldName = (s.lookupFields as string[] | undefined)?.find((l) => !l.includes(','));
       if (typeof s.typeName === 'string' && fieldName) {
         type = s.typeName;
         field = fieldName;

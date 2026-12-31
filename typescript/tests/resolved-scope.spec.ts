@@ -11,7 +11,7 @@
  * `scopeFilters` narrows a search by more than one ownership dimension at once, or by several
  * values of one (one namespace may repeat, meaning any of its values). It is mutually
  * exclusive with the single-dimension `scope`, and that exclusivity is ENFORCED rather than silently
- * resolved in favour of one of them — which is what separates a field that is honoured from one that
+ * resolved in favor of one of them — which is what separates a field that is honored from one that
  * is accepted and ignored. The same field exists on `POST /v1/rag`'s search block; its positive cell is below.
  *
  * The POSITIVE repeated-namespace cells send one namespace 50 times (the cap) to the real index engines: the keyword
@@ -87,7 +87,7 @@ describe('scopeFilters on search', () => {
             limit: 1,
         });
         // Shape only. The NARROWING itself is asserted by the refusal cells below, which are what
-        // separate "the field is honoured" from "the field is accepted and ignored" — a bare
+        // separate "the field is honored" from "the field is accepted and ignored" — a bare
         // `Array.isArray` on the results would pass either way, since a filter naming values no row
         // carries matches nothing whether or not the field works.
         expect(Array.isArray(resp.results)).toBe(true);

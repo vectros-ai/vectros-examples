@@ -2,7 +2,7 @@
  * patch.spec.ts — RFC-7386 merge-PATCH on records, documents, and folders.
  *
  * PATCH is the partial-update verb (distinct from PUT, which replaces the whole
- * body). The behaviours that matter to your integration and that this spec pins:
+ * body). The behaviors that matter to your integration and that this spec pins:
  *
  *   - PARTIAL semantics: a PATCH touches only the keys it carries; every other
  *     field is preserved. For records/documents the `payload` object is

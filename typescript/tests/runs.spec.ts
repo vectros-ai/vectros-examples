@@ -20,6 +20,10 @@
  *     key that names neither `contextId` nor `userId`
  *   - a stored script offered to an agent as a tool: the run calls it (outcome `OK`), `GET /v1/runs/{id}`
  *     names the script and the exact version that ran, and the execution is counted in `GET /v1/usage`
+ *   - an agent listing vectros_code_run runs Python in the run's sandbox: the answer holds a value only that code could print, and
+ *     `GET /v1/usage` shows the sandbox time on its own line (`credits.breakdown.codeSandbox`), at most 6 credits a run
+ *   - an agent listing all four vectros_code_* tools copies more than one page of records into the sandbox, totals them in a background
+ *     task and reads the total from a file: it is right only if every page was copied; the records and their type are deleted afterwards
  *   - an agent listing rag_ask answers a question from a fixture document the key can read: the call is OK, the answer was
  *     generated, and the run's settled charge (which includes the answer) stays within the run's cap; the document is deleted afterwards
  *   - the SDK client starts a run and reads its event stream to the end
@@ -51,6 +55,7 @@
  * Names are unique per run; every agent this file creates is retired and purged in `afterAll`, whether
  * or not the test passed (a purged name stays reserved, so a fresh tag per run keeps reruns independent).
  */
+import { createHash } from 'crypto';
 import { VectrosClient, VectrosError } from '@vectros-ai/sdk';
 import { collectStream, sleep, tryCleanup, uniqueTag } from '../src/helpers';
 
@@ -420,6 +425,156 @@ suite(RUNS_ENABLED ? 'agent runs: a tool call and a settled charge'
         const usageAfter = await eventually(() => call('GET', '/v1/usage'),
             (r) => r.status === 200 && (r.body.execution?.executions ?? 0) > executionsBefore);
         expect(usageAfter.body.execution.executions).toBeGreaterThan(executionsBefore);
+    }, 600_000);
+
+    test('vectros_code_run runs Python in the run\'s sandbox, and the sandbox time is on its own usage line', async () => {
+        // The model cannot work out a SHA-256 itself, so the right digits in its answer mean that the code ran.
+        const word = `sandbox-${tag}`;
+        const expected = createHash('sha256').update(word).digest('hex').slice(0, 12);
+        const agent = await call('POST', '/v1/agents', {
+            name: `${tag}-code-sandbox`,
+            description: 'Smoke test agent: runs one line of Python.',
+            model: MODEL,
+            system: 'Call the vectros_code_run tool exactly once, with exactly the code the user message gives. Then reply with exactly what it printed and nothing else.',
+            tools: [{ name: 'vectros_code_run' }],
+            limits: { maxSteps: 4, maxTokensPerCall: 512, maxToolCalls: 2 },
+            budget: { maxInferenceCents: CAP_CENTS },
+        });
+        expectStatus(agent, 201);
+        created.push(agent.body.id);
+
+        const before = await call('GET', '/v1/usage');
+        expectStatus(before, 200);
+        const sandboxBefore: number = before.body.credits.breakdown.codeSandboxMilli;
+        const runsBefore: number = before.body.credits.breakdown.agentRunsMilli;
+
+        // Two runs, two sandboxes: the numbers each one draws without a seed must differ, in Python's generator and in numpy's.
+        const input = `import hashlib, random, numpy; print(hashlib.sha256(b"${word}").hexdigest()[:12], "%.12f" % random.random(), "%.12f" % numpy.random.rand())`;
+        const drawn: string[][] = [];
+        for (const key of [`${tag}-sandbox-key`, `${tag}-sandbox-key-2`]) {
+            let s = await startRun(agent.body.id, input, key);
+            if (answeredWithoutTool(s)) {
+                console.warn(`run ${s.runId} completed without calling vectros_code_run; retrying that run once`);
+                s = await startRun(agent.body.id, input, `${key}-retry`);
+            }
+            if (s.status !== 200) throw new Error(explainRefusal(s));
+            expect(s.events[s.events.length - 1].type).toBe('run.completed');
+            const calls = s.events.filter((e) => e.type === 'tool.completed');
+            if (calls.length === 0) throw new Error('the run completed without calling vectros_code_run');
+            expect(calls.map((e) => [e.tool, e.outcome])).toEqual(calls.map(() => ['vectros_code_run', 'OK']));
+            const completed = s.events.filter((e) => e.type === 'message.completed' && (e.text ?? '').trim() !== '');
+            expect(completed.length).toBeGreaterThan(0);
+            const answer: string = completed[completed.length - 1].text;
+            expect(answer).toContain(expected);
+            const numbers = [...new Set(answer.match(/\b0\.\d{12}\b/g) ?? [])]; // an answer may repeat the output
+            expect(numbers).toHaveLength(2);
+            drawn.push(numbers);
+            console.log(`code sandbox run ${s.runId}: ${answer.trim()}`);
+        }
+        expect(drawn[0][0]).not.toBe(drawn[1][0]);
+        expect(drawn[0][1]).not.toBe(drawn[1][1]);
+
+        // 1 credit (1000 milli-credits) per 100 seconds, for at most 600 seconds a run, two runs. The ceiling assumes no other sandbox runs on this account now.
+        const after = await eventually(() => call('GET', '/v1/usage'),
+            (r) => r.status === 200 && r.body.credits.breakdown.codeSandboxMilli > sandboxBefore);
+        const sandboxCharged = after.body.credits.breakdown.codeSandboxMilli - sandboxBefore;
+        expect(sandboxCharged).toBeGreaterThan(0);
+        expect(sandboxCharged).toBeLessThanOrEqual(12_000);
+        expect(after.body.credits.breakdown.agentRunsMilli).toBeGreaterThan(runsBefore);
+        console.log(`two code sandbox runs: ${sandboxCharged} milli-credits of sandbox time`);
+    }, 600_000);
+
+    test('vectros_code_stage copies every page of a list, and a background task totals it', async () => {
+        const typeName = `smoke_stage_${tag}`.replace(/[^A-Za-z0-9_]/g, '_').toLowerCase();
+        const recordIds: string[] = [];
+        let schemaId: string | undefined;
+        try {
+            const type = await call('POST', '/v1/schemas', {
+                typeName, displayName: 'Code sandbox copy probe', indexMode: 'NONE', allowedSurfaces: ['record'],
+                fields: [{ fieldId: 'amount', fieldType: 'number', required: true }],
+            });
+            expectStatus(type, 201);
+            schemaId = type.body.id;
+
+            // A page holds at most 100 records, so 120 need a second one. The model never sees the amounts, so only the code can know their total.
+            const amounts = Array.from({ length: 120 }, (_, i) => 7 * i + 13);
+            const total = amounts.reduce((a, b) => a + b, 0);
+            for (let i = 0; i < amounts.length; i += 40) {
+                const r = await call('POST', '/v1/records/batch', {
+                    atomicity: 'best_effort', items: amounts.slice(i, i + 40).map((amount) => ({ typeName, payload: { amount } })),
+                });
+                expectStatus(r, 200);
+                recordIds.push(...((r.body.results ?? []) as Json[]).filter((x) => x.id).map((x) => x.id as string));
+                expect(r.body.failed).toBe(0);
+            }
+            // The list is eventually consistent: wait until it holds all of them.
+            const listed = async (): Promise<number> => {
+                let n = 0;
+                let from: string | undefined;
+                do {
+                    const q = new URLSearchParams({ type: typeName, limit: '100', ...(from ? { startFrom: from } : {}) });
+                    const r = await call('GET', `/v1/records?${q.toString()}`);
+                    expectStatus(r, 200);
+                    n += r.body.data.length;
+                    from = r.body.nextCursor || undefined;
+                } while (from);
+                return n;
+            };
+            for (let i = 0; i < 15 && (await listed()) < amounts.length; i++) await sleep(1000);
+            const t0 = Date.now();
+            expect(await listed()).toBe(amounts.length);
+            // How many records fit in the 20 seconds a copy may read for: the same two pages read directly, so each also carries a round trip a copy
+            // does not make.
+            const msPerPage = Math.max(1, (Date.now() - t0) / 2);
+            console.log('RUN_SMOKE_COPY ' + JSON.stringify({ recordsPerPage: 100, directMsPerPage: Math.round(msPerPage), recordsIn20sAtLeast: Math.floor(20_000 / msPerPage) * 100 }));
+
+            const agent = await call('POST', '/v1/agents', {
+                name: `${tag}-code-stage`,
+                description: 'Smoke test agent: copies records into the sandbox and totals them.',
+                model: MODEL,
+                system: 'Follow the numbered steps in the user message in order, one tool call at a time, with exactly the arguments given. Then reply with exactly the text the last tool returned and nothing else.',
+                tools: ['records_query', 'vectros_code_stage', 'vectros_code_run', 'vectros_code_task', 'vectros_code_read'].map((name) => ({ name })),
+                limits: { maxSteps: 12, maxTokensPerCall: 768, maxToolCalls: 14 },
+                budget: { maxInferenceCents: CAP_CENTS },
+            });
+            expectStatus(agent, 201);
+            created.push(agent.body.id);
+
+            const code = 'import json; t = sum(json.loads(line)["payload"]["amount"] for line in open("amounts.jsonl")); open("total.txt", "w").write("total=%d" % t)';
+            const input = [
+                `1. Call vectros_code_stage with file "amounts.jsonl" and source {"tool": "records_query", "arguments": {"params": {"type": "${typeName}", "includePayload": "true"}}}.`,
+                `2. Call vectros_code_run with background true and this code: ${code}`,
+                '3. Call vectros_code_task with the taskId it returned and action "status". Repeat this step until the task has ended.',
+                '4. Call vectros_code_read with file "total.txt".',
+            ].join('\n');
+            let s = await startRun(agent.body.id, input, `${tag}-stage-key`);
+            if (answeredWithoutTool(s)) {
+                console.warn(`run ${s.runId} completed without calling a tool; retrying that run once`);
+                s = await startRun(agent.body.id, input, `${tag}-stage-key-retry`);
+            }
+            if (s.status !== 200) throw new Error(explainRefusal(s));
+            console.log(`code sandbox copy: run ${s.runId}`);
+            expect(s.events[s.events.length - 1].type).toBe('run.completed');
+            const calls = s.events.filter((e) => e.type === 'tool.completed');
+            expect(calls.map((e) => [e.tool, e.outcome])).toEqual(calls.map((e) => [e.tool, 'OK']));
+            expect([...new Set(calls.map((e) => e.tool))].sort()).toEqual(['vectros_code_read', 'vectros_code_run', 'vectros_code_stage', 'vectros_code_task']);
+            const completed = s.events.filter((e) => e.type === 'message.completed' && (e.text ?? '').trim() !== '');
+            expect(completed.length).toBeGreaterThan(0);
+            expect(completed[completed.length - 1].text).toMatch(new RegExp(`total=${total}\\b`));
+        } finally {
+            for (let i = 0; i < recordIds.length; i += 10) {
+                await Promise.all(recordIds.slice(i, i + 10).map((id) => tryCleanup(`delete record ${id}`, async () => {
+                    const r = await call('DELETE', `/v1/records/${id}`);
+                    if (r.status !== 200 && r.status !== 204) throw new Error(`delete returned ${r.status}`);
+                })));
+            }
+            if (schemaId) {
+                await tryCleanup(`delete schema ${schemaId}`, async () => {
+                    const r = await call('DELETE', `/v1/schemas/${schemaId}`);
+                    if (r.status !== 200 && r.status !== 204) throw new Error(`delete returned ${r.status}`);
+                });
+            }
+        }
     }, 600_000);
 
     test('the same Idempotency-Key never starts a second run, and an ended run cannot be cancelled into a different state', async () => {

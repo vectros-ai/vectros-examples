@@ -6,8 +6,7 @@
  * on a triggers-enabled schema dispatches the rule's script, the script runs asynchronously under
  * the rule's OWN grant, and what it writes commits.
  *
- * It is the only place the async half of the runtime is exercised at all, which is why it pays a
- * real wait: the two cells below poll for a convergence that takes tens of seconds. Both directions
+ * It pays a real wait: the tests below poll for a result that takes tens of seconds. Both directions
  * are covered, because they fail differently and a suite that only proved the happy path could not
  * tell "triggers are not firing" from "my script threw":
  *
@@ -21,7 +20,8 @@
  * opted in via `capabilities.triggersEnabled`, a stored script, and a rule naming all of them.
  */
 import { client } from '../src/client';
-import { uniqueTag, sleep, tryCleanup, pollUntil, drainCursor, SKIP_SLOW, triggerRequest } from '../src/helpers';
+import { rateLimitAwareFetch } from '../src/rateLimitFetch';
+import { uniqueTag, sleep, tryCleanup, pollUntil, drainCursor, SKIP_SLOW, triggerRequest, deleteFolderAndContents } from '../src/helpers';
 
 /** Long enough for a real async dispatch (about 25s), polled to 150s. */
 const FIRE_TIMEOUT_MS = 150_000;
@@ -143,7 +143,7 @@ describe('triggers: a declared rule fires', () => {
      *  and a rule that declares any needs `records:r` over the firing type in its grant: a rule may
      *  project only what its grant could read, so `extraActions` carries that read for the one cell
      *  that projects. The default grant stays `folders:cr` — exactly what the other cells need. */
-    async function declareRule(source: string, fields: string[] = [], extraActions: string[] = []): Promise<void> {
+    async function declareRule(source: string, fields: string[] = [], extraActions: string[] = []): Promise<string> {
         const scriptName = `smoke_fire_${uniqueTag().replace(/-/g, '_')}`;
         const pushed = await client.scripts.createScript({ name: scriptName, source });
         scriptIds.push(pushed.id!);
@@ -157,6 +157,7 @@ describe('triggers: a declared rule fires', () => {
             scopes: [{ allowed_actions: ['folders:cr', ...extraActions] }],
         } }));
         triggerIds.push(rule.id!);
+        return scriptName;
     }
 
     /** Write a record to the firing schema, returning its id. Registers the note for the sweep:
@@ -216,6 +217,46 @@ describe('triggers: a declared rule fires', () => {
         expect(folder.name).toBe(firedFolderName(marker));
     }, FIRE_TIMEOUT_MS + 60_000);
 
+    test('a script that creates a document with text stores the text', async () => {
+        // The other cells write rows only. A document's text is stored separately, after the script's
+        // writes commit, so the text is read back here and not only the document.
+        const marker = uniqueTag();
+        markers.push(marker);
+        const text = `written by a trigger ${marker}`;
+        // Every later record fires this rule too: the script acts on this cell's record only.
+        await declareRule(
+            `if (input.record.note === '${marker}') {
+` +
+            `  const folder = vectros.folders.create({ name: 'filed-${marker}' });
+` +
+            `  vectros.documents.create({ title: 'filed', text: '${text}', indexMode: 'TEXT', folderId: folder.id });
+` +
+            `}`,
+            ['note'],
+            ['documents:cr', `records:r:${recordType}`],
+        );
+
+        await fire(marker);
+
+        let folderId = '';
+        try {
+            const folder = await pollFor('the trigger to fire and its folder to commit', async () => {
+                const page = await drainFolders();
+                return page.find((f: any) => f.name === `filed-${marker}`);
+            });
+            folderId = folder.id;
+            const stored = await pollFor('the document and its text to be readable', async () => {
+                const page: any = await client.documents.listDocuments({ folderId, limit: 100 });
+                const doc = (page.data ?? [])[0];
+                if (!doc) return undefined;
+                return client.documents.getDocumentText({ id: doc.id }).catch(() => undefined);
+            });
+            expect(stored.text).toBe(text);
+        } finally {
+            await deleteFolderAndContents(folderId);
+        }
+    }, 2 * FIRE_TIMEOUT_MS + 60_000);
+
     test('input.recordId is the id vectros.records.get accepts — the script re-reads its own firing row', async () => {
         // THE PRIMARY USE CASE: `input.recordId` must be the record's id, not an internal storage key,
         // so `vectros.records.get(input.recordId)` — the first thing almost any trigger script does —
@@ -254,7 +295,7 @@ describe('triggers: a declared rule fires', () => {
     }, FIRE_TIMEOUT_MS + 60_000);
 
     test('an UPDATE firing carries input.previous — the row as it was before the write', async () => {
-        // `previous` is published surface with no coverage, and it is the only channel a script has
+        // `previous` is the only channel a script has
         // to what CHANGED. The folder name is built from BOTH images, so a `previous` that arrived
         // empty, absent, or equal to the new value produces a different name and this cell fails
         // rather than passing on a half-populated envelope.
@@ -346,7 +387,7 @@ describe('triggers: a declared rule fires', () => {
 
     test('a script that throws is recorded on GET /v1/trigger-failures with the documented shape', async () => {
         const message = `deliberate-${uniqueTag()}`;
-        await declareRule(`throw new Error('${message}');`);
+        const scriptName = await declareRule(`throw new Error('${message}');`);
 
         const recordId = await fire('fail me');
 
@@ -367,7 +408,39 @@ describe('triggers: a declared rule fires', () => {
         expect(failure.detail).toContain(message);
         // …and it correlates back to the write that caused it, so an alert can name the row.
         expect(String(failure.recordId ?? '')).toContain(recordId);
-    }, FIRE_TIMEOUT_MS + 60_000);
+
+        // The cause is fixed and the run is started again (1.1): the script's write commits and the entry leaves the list. Sent without
+        // the SDK, whose method comes with the release that carries the route.
+        const marker = uniqueTag();
+        markers.push(marker);
+        const fixed = await client.scripts.createScript({ name: scriptName,
+            source: `vectros.folders.create({ name: '${firedFolderName(marker)}' });` });
+        scriptIds.push(fixed.id!);
+        const rerun = () => rateLimitAwareFetch(`${process.env.VECTROS_API_BASE_URL!.replace(/\/+$/, '')}/v1/trigger-failures/${failure.id}/rerun`, {
+            method: 'POST', headers: { Authorization: `Bearer ${process.env.VECTROS_API_KEY}` },
+        });
+        const setupMilli = async (): Promise<number> => ((await client.auth.getUsage()) as any).credits.breakdown.setupOperationsMilli;
+        const setupBefore = await setupMilli();
+        const started = await rerun();
+        expect(started.status).toBe(202);
+        expect(((await started.json()) as any).rerunRequestedAt).toBeTruthy();
+        const folder = await pollFor('the run started again to commit its folder', async () => {
+            const page = await drainFolders();
+            return page.find((f: any) => f.name === firedFolderName(marker));
+        });
+        folderIds.push(folder.id);
+        await pollFor('the entry to leave the list', async () => {
+            const all = await drainCursor((startFrom) => client.triggers.listTriggerFailures({ limit: 100, ...(startFrom ? { startFrom } : {}) }));
+            return all.some((f: any) => f.id === failure.id) ? undefined : true;
+        });
+        // The request to start it is charged 60 milli-credits, among the setup operations. Every other setup operation costs 40, so the
+        // rest of the division by 40 shows this one charge although other specs change the same counter at the same time.
+        await pollFor('the start to be charged 60 milli-credits', async () => {
+            const moved = (await setupMilli()) - setupBefore;
+            return moved >= 60 && moved % 40 === 20 ? moved : undefined;
+        });
+        expect((await rerun()).status).toBe(404);   // there is nothing left to start
+    }, 4 * FIRE_TIMEOUT_MS + 60_000);
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -384,7 +457,7 @@ describe('triggers: a declared rule fires', () => {
 // it recursed at least TWICE (so a record the script wrote itself fired the rule and the script wrote
 // again — one write only shows the ordinary firing, and "it stopped" would then only mean "it never
 // recursed"), and the platform reports NOTHING for the severed hop: no failure record at all for
-// this rule, in particular no CASCADE_DEPTH_EXCEEDED. That silence is the documented behaviour: a
+// this rule, in particular no CASCADE_DEPTH_EXCEEDED. That silence is the documented behavior: a
 // write past the cap is suppressed at its source, before any failure record exists, rather than
 // dispatched for the caller to refuse. A client should never have to alert on it.
 //

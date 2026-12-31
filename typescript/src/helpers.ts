@@ -12,8 +12,8 @@ import { withRateLimitListener } from './rateLimitFetch';
  * OFF (slow tests run), so a full run stays exhaustive; this is for iterating
  * locally without paying the cost every run.
  *
- * Today it skips the long-running cells in app-contexts, erasure-requests,
- * issuers-token-exchange and trigger-firing. A slow test opts in at its own call site (the gate
+ * It skips the long-running tests of the specs that import it; the README of
+ * the published TypeScript examples lists them. A slow test opts in at its own call site (the gate
  * composes with whatever other condition the test already has, e.g.
  * `liveTenantId`):
  *
@@ -32,7 +32,6 @@ export const SKIP_SLOW = process.env.SMOKE_SKIP_SLOW === 'true';
  * that window has passed. A smoke writes its data moments before deleting it, so every deletion it starts waits the
  * whole window; a deletion of older data does not.
  */
-// smoke-tests/dev-portal/tests/13-public-access.spec.ts keeps a copy of this value: change both with the platform's window.
 export const AUDIT_ERASE_WRITER_WINDOW_MS = 16 * 60_000;
 
 /**

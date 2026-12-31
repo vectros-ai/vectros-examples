@@ -81,9 +81,10 @@ describe('inference: /v1/rag', () => {
         // deleteDocument. SSE events come through as untyped JSON objects
         // (the stream collector uses `any` for event payloads); the
         // narrowing here describes the documented event shape.
-        const retrieved = searchResults.results as Array<{ documentId: string }>;
+        const retrieved = searchResults.results as Array<{ documentId: string; indexCoverage?: string }>;
         const ids = retrieved.map((r) => r.documentId);
         expect(ids).toContain(docId);
+        expect(retrieved.find((r) => r.documentId === docId)?.indexCoverage).toBe('FULL');
 
         // Content deltas then a single done
         const deltas = events.filter((e) => e.event === 'content_delta');

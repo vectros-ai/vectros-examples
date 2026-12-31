@@ -1,0 +1,11 @@
+:root { font-family: system-ui, sans-serif; line-height: 1.5; color-scheme: light dark; }
+main { max-width: 42rem; margin: 2rem auto; padding: 0 1rem; }
+header, form { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 1rem 0; }
+header h1 { flex: 1; margin: 0; }
+input { flex: 1; min-width: 10rem; padding: 0.5rem; font: inherit; }
+button { padding: 0.5rem 0.9rem; font: inherit; cursor: pointer; }
+ul { list-style: none; padding: 0; }
+li { border-top: 1px solid rgb(136 136 136 / 40%); padding: 0.75rem 0; }
+li h2 { font-size: 1.1rem; margin: 0; }
+li p { margin: 0.2rem 0; }
+[role='alert'] { color: #c22; }

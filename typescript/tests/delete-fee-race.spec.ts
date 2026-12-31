@@ -6,7 +6,7 @@
  * between two snapshots, which makes the bound below fail on noise rather than on a double charge
  * (see billing-exact.spec.ts for the same rationale).
  *
- * The behaviour under test (a duplicate delete settles cleanly, with no crash and no double
+ * The behavior under test (a duplicate delete settles cleanly, with no crash and no double
  * deletion) is the sibling assertion of status-validation.spec.ts's "DELETE under concurrency".
  */
 import { client } from '../src/client';

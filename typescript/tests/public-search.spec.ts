@@ -13,8 +13,8 @@
  *   4. a range filter (`filter.<field>.from` / `filter.<field>.to`, inclusive) on the public number field and on the public date
  *      field (a calendar day, `YYYY-MM-DD`, per bound; the record's date is 2027-01-09) keeps the
  *      record when its value is inside the range, at either bound, and drops it outside;
- *      a set filter (`filter.seats.in`) keeps it when its value is in the set and drops it otherwise, negative values included (a
- *      negative value in a set once matched every record in text mode);
+ *      a set filter (`filter.seats.in`) keeps it when its value is in the set and drops it otherwise, negative values
+ *      included;
  *   5. the match options run on the keyword index: `textMode=and` needs every word; `textMode=phrase` needs the words in order,
  *      `slop` positions apart at most; a common English word such as `and` is left out of an `and` match unless `stopwords=none`;
  *      a text search matches another form of a word (`cleanups` for `cleanup`) by default and with `stemming=true`, not with

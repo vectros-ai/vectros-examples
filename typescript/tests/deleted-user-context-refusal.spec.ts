@@ -1,5 +1,5 @@
 /**
- * deleted-user-context-refusal.spec.ts — two related fail-closed behaviours:
+ * deleted-user-context-refusal.spec.ts — two related fail-closed behaviors:
  *
  *   1. A scoped API key (`ssk_*`) bound to a DELETED user no longer authorizes.
  *      Every request made with a scoped credential re-checks the user it is
@@ -169,7 +169,7 @@ describe('deleting-context grant refusal', () => {
         await tryCleanup('delete user B', () => client.identity.deleteUser({ id: userBId }));
     });
 
-    // Positive control, per the documented behaviour: updating
+    // Positive control, per the documented behavior: updating
     // an EXISTING profile — for example suspending it — keeps working while its
     // context tears down. This is the proof the refusal below is targeted at NEW
     // grants/credentials specifically, not a blanket "everything 404s while

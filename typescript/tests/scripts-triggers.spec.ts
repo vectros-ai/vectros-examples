@@ -7,8 +7,8 @@
  * DECLARE-TIME refusal or a lifecycle coupling — the things that decide whether a rule can exist at
  * all, which is where the platform has to be strict.
  *
- * Actually firing a rule needs a provisioned service principal and an async wait, so it belongs in a
- * longer-running suite than this one; what this spec pins is the surface around it.
+ * Actually firing a rule needs a provisioned service principal and an async wait, so
+ * `trigger-firing.spec.ts` covers it; what this spec pins is the surface around it.
  *
  * `scripts-execute.spec.ts` covers running a script synchronously.
  */

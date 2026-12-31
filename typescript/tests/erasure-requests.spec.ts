@@ -22,7 +22,7 @@
  * A caller-supplied context scope must be HONORED, not silently ignored in favor
  * of a full-tenant discovery pass: ignoring it can union in unrelated contexts
  * and keep the job ticking indefinitely without ever reaching a terminal
- * status. That is a bug class distinct from the convergence behaviour below —
+ * status. That is a bug class distinct from the convergence behavior below —
  * "convergence is slow, not broken" does not excuse an ignored scope.
  *
  * CONVERGENCE IS SLOW, NOT BROKEN. This is an asynchronous job; it takes roughly 22-25
@@ -30,6 +30,14 @@
  * because it erases audit history written moments before (see
  * `AUDIT_ERASE_WRITER_WINDOW_MS`). `ERASURE_DONE_TIMEOUT_MS` below is set above that. `SMOKE_SKIP_SLOW=true`
  * (see `SKIP_SLOW` below) skips this test for a faster local iteration loop.
+ *
+ * SCRIPT ERROR ENTRIES. The first test also declares a trigger whose script always fails, so each record it creates has an entry on
+ * `GET /v1/trigger-failures`. The entry about the erased record must go with it; the one about the co-owned record, which is kept, stays.
+ * KEPT ROWS. The user erasure asks for `retainedRows: clearAttribution`: the co-owned record is kept and the subject is removed
+ * as an owner of it, which the certificates count and the record itself shows. This part needs a release that has the field.
+ *
+ * COST. What an erasure deletes is charged like any other delete, and a row it clears like an update. The erased context belongs to
+ * this test alone, so its credits are read before and after.
  *
  * WRITE GATE. While a `purge` erasure runs, a write that would leave a row the erasure deletes is refused with
  * `409 SUBJECT_ERASURE_IN_PROGRESS`. The org purge case proves it: a record whose only owner is the org being erased cannot be
@@ -41,7 +49,8 @@ import type { Vectros } from '@vectros-ai/sdk';
 import { createHash } from 'crypto';
 import { client, getScopedClient } from '../src/client';
 import { rateLimitAwareFetch } from '../src/rateLimitFetch';
-import { uniqueTag, tryCleanup, sleep, SKIP_SLOW, withRateLimitRetry, AUDIT_ERASE_WRITER_WINDOW_MS, canonicalJson } from '../src/helpers';
+import { ridingOutConnectionFailures } from '../src/connectionFailures';
+import { uniqueTag, tryCleanup, sleep, pollUntil, drainCursor, triggerRequest, SKIP_SLOW, withRateLimitRetry, AUDIT_ERASE_WRITER_WINDOW_MS, canonicalJson } from '../src/helpers';
 
 /** Reads an erasure request as the API sends it (not through the SDK's types), so the certificate is the copy a client holds. */
 async function rawErasureRequest(requestId: string): Promise<{ deletionCertificate?: Record<string, unknown> }> {
@@ -53,6 +62,27 @@ async function rawErasureRequest(requestId: string): Promise<{ deletionCertifica
     return resp.json() as Promise<{ deletionCertificate?: Record<string, unknown> }>;
 }
 
+/** Submits an erasure request under an `Idempotency-Key`, over HTTP, so a field or a header newer than the installed SDK is sent as written. */
+async function submitUnderKey(body: Record<string, unknown>, key: string): Promise<{ status: number; answer: ErasureResponse & { errorCode?: string } }> {
+    const base = (process.env.VECTROS_API_BASE_URL ?? '').replace(/\/+$/, '');
+    const resp = await rateLimitAwareFetch(`${base}/v1/erasure-requests`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${process.env.VECTROS_API_KEY}`, 'Content-Type': 'application/json', 'Idempotency-Key': key },
+        body: JSON.stringify(body),
+    });
+    return { status: resp.status, answer: await resp.json() as ErasureResponse & { errorCode?: string } };
+}
+
+/** What one app context has used this month, in thousandths of a credit, read with a credential confined to it. */
+async function creditsOf(contextId: string): Promise<{ period: string; milli: number }> {
+    const minted = (await client.auth.mintToken({ contextId, scope: { allowedActions: ['billing:r'] } })) as MintedToken;
+    const usage = (await getScopedClient(minted.token).auth.getUsage()) as unknown as {
+        period: string; contexts?: { contextId?: string; credits?: { usedMilli?: number } }[];
+    };
+    const own = (usage.contexts ?? []).find((c) => c.contextId === contextId);
+    return { period: usage.period, milli: own?.credits?.usedMilli ?? 0 };
+}
+
 interface MintedToken { token: string; expiresAt: number; }
 interface ErasureResponse {
     requestId?: string;
@@ -62,6 +92,9 @@ interface ErasureResponse {
         contextsSwept?: string[];
         danglingReferences?: number;
         sharedRowsSkipped?: number;
+        retainedRows?: string;
+        retainedRowsCleared?: number;
+        retainedRowsOtherOwnerErased?: number;
         identityRetained?: boolean;
     };
 }
@@ -78,12 +111,15 @@ const ERASURE_DONE_TIMEOUT_MS = ERASURE_SWEEP_MS + AUDIT_ERASE_WRITER_WINDOW_MS 
 async function pollErasureUntilDone(requestId: string): Promise<ErasureResponse> {
     let deadline = Date.now() + ERASURE_DONE_TIMEOUT_MS;
     let last: ErasureResponse = {};
-    while (Date.now() < deadline) {
+    // The wait is long enough to meet a lost connection, which says nothing about the erasure.
+    const read = ridingOutConnectionFailures(() =>
         // Rate-limit aware: `rateLimitAwareFetch` pays a 429's Retry-After silently inside this
         // one await (up to ~120s), which on a fixed deadline starves the poll and reports a
         // timeout that looks like the thing never happening. Extend by exactly what was paid.
-        last = (await withRateLimitRetry(() => client.compliance.getErasureRequest({ id: requestId }),
-            (waitedMs) => { deadline += waitedMs; })) as ErasureResponse;
+        withRateLimitRetry(() => client.compliance.getErasureRequest({ id: requestId }),
+            (waitedMs) => { deadline += waitedMs; }) as Promise<ErasureResponse>);
+    while (Date.now() < deadline) {
+        last = (await read()) ?? last;
         if (last.status === 'completed' || last.status === 'failed') return last;
         await sleep(10_000);
     }
@@ -184,8 +220,35 @@ describe('erasure requests', () => {
         const schema = await ownerlessApi.schemas.createSchema({ body: {
             typeName: recordType, displayName: 'Erasure Probe', indexMode: 'NONE',
             allowedSurfaces: ['record'],
+            capabilities: { triggersEnabled: true },
             fields: [{ fieldId: 'note', fieldType: 'string', required: false }],
         } });
+
+        // A rule whose script always fails, run as a service user of this context: every record created below gets a failure entry.
+        const service = await client.identity.createUser({ body: { externalId: `erasure-svc-${uniqueTag()}`, type: 'SERVICE' } });
+        await client.auth.createAccessProfile({
+            contextId: ctxId, body: { principalId: `usr_${service.id}`, scopes: [{ allowed_actions: ['records:r'] }] },
+        });
+        const author = getScopedClient(((await client.auth.mintToken({
+            contextId: ctxId,
+            scope: { allowedActions: ['scripts:cr', 'triggers:crd', 'records:r'], identity: { userId: service.id! } },
+        })) as MintedToken).token);
+        const scriptName = `smoke_erasure_${uniqueTag().replace(/-/g, '_')}`;
+        await author.scripts.createScript({ name: scriptName, source: "throw new Error('erasure-smoke');" });
+        const failingRule = await author.triggers.createTrigger(triggerRequest({ body: {
+            name: scriptName, firingSource: { schemaId: schema.id!, event: 'CREATE' }, fields: [],
+            scriptRef: { name: scriptName, version: 'latest' }, principalId: `usr_${service.id}`,
+            scopes: [{ allowed_actions: ['records:r'] }],
+        } }));
+        /** The record ids (bare) that have a failure entry in this context. Minted per call: the erasure outlives a token. */
+        const recordsWithAFailure = async (): Promise<string> => {
+            const reader = getScopedClient(((await client.auth.mintToken({
+                contextId: ctxId, scope: { allowedActions: ['triggers:r'] },
+            })) as MintedToken).token);
+            const all: any[] = await drainCursor((startFrom) =>
+                reader.triggers.listTriggerFailures(startFrom ? { startFrom, limit: 50 } : { limit: 50 }));
+            return all.map((f) => String(f.recordId ?? '')).join(' ');
+        };
 
         // Solely-owned: stamped with the subject's own userId only (no scopes) —
         // this row must be GONE after erasure.
@@ -202,16 +265,42 @@ describe('erasure requests', () => {
 
         let requestId: string | undefined;
         try {
-            const submitted = (await client.compliance.createErasureRequest({
-                subjectType: 'user', subjectId: subject.id!, contextScope: [ctxId],
-            })) as ErasureResponse;
-            requestId = submitted.requestId;
+            // Both creates ran the failing script, so both records have an entry before the erasure (the control for the check below).
+            await pollUntil('both failure entries', async () => {
+                const ids = await recordsWithAFailure();
+                return ids.includes(solelyOwned.id!) && ids.includes(coOwned.id!) ? true : undefined;
+            }, 150_000, 3_000);
+            const spent = await creditsOf(ctxId);
+            expect(spent.milli).toBeGreaterThan(0); // control: the two creates are in it
+            // API 1.1.0 or later: the same request under the same Idempotency-Key is the same erasure, not a second one.
+            const body = { subjectType: 'user', subjectId: subject.id!, contextScope: [ctxId], retainedRows: 'clearAttribution' };
+            const key = 'smoke-' + uniqueTag();
+            const submitted = await submitUnderKey(body, key);
+            requestId = submitted.answer.requestId;
+            expect(submitted).toMatchObject({ status: 202, answer: { status: 'accepted' } });
+            const repeated = await submitUnderKey(body, key);
+            expect(repeated.status).toBe(202);
+            expect(repeated.answer).toEqual(submitted.answer);
+            const otherBody = await submitUnderKey({ ...body, subjectId: subject.id! + 'x' }, key);
+            expect(otherBody.status).toBe(422);
+            expect(otherBody.answer.errorCode).toBe('IDEMPOTENCY_KEY_REUSED');
             expect(requestId).toBeTruthy();
-            expect(['accepted', 'processing']).toContain(submitted.status);
+            expect(submitted.answer.status).toBe('accepted');
 
             const done = await pollErasureUntilDone(requestId!);
             expect(done.status).toBe('completed');
+            // The deleted record cost one delete and the kept one one update. Each is the write base (20) plus one index (1): the deleted
+            // record's only owner, and the one owner left on the kept record. Read before anything else touches the context; the range
+            // leaves room for a small charge of another kind, and none for a missing or a third fee. (Usage starts at 0 in a new month.)
+            const after = await creditsOf(ctxId);
+            if (after.period === spent.period) {
+                expect(after.milli - spent.milli).toBeGreaterThanOrEqual(2 * (20 + 1));
+                expect(after.milli - spent.milli).toBeLessThan(3 * (20 + 1));
+            }
             expect(done.certificate?.contextsSwept ?? []).toContain(ctxId);
+            expect(done.certificate).toMatchObject({
+                retainedRows: 'clearAttribution', retainedRowsCleared: 1, retainedRowsOtherOwnerErased: 0,
+            });
             // The certificate's own claim: at least one shared row was skipped
             // (our co-owned record) and reported, not silently ignored.
             expect(done.certificate?.sharedRowsSkipped ?? 0).toBeGreaterThanOrEqual(1);
@@ -220,6 +309,7 @@ describe('erasure requests', () => {
             // certificate's canonical JSON without the `fingerprint` member, so a client can recompute it from its own copy.
             const { deletionCertificate: deletion } = await rawErasureRequest(requestId!);
             expect(deletion).toMatchObject({ kind: 'subject_erasure', requestId, fingerprintAlgorithm: 'SHA-256' });
+            expect(deletion).toMatchObject({ retained: { rows: 1, attributionCleared: 1, clearFailed: 0, otherOwnerErased: 0 } });
             const { fingerprint, ...rest } = deletion!;
             expect(fingerprint).toMatch(/^[0-9a-f]{64}$/);
             expect(createHash('sha256').update(canonicalJson(rest), 'utf8').digest('hex')).toBe(fingerprint);
@@ -232,6 +322,14 @@ describe('erasure requests', () => {
             // reported, never deleted).
             const stillThere = await client.records.getRecord({ id: coOwned.id! });
             expect(stillThere.id).toBe(coOwned.id);
+            // `clearAttribution`: the kept record no longer names the subject, and the org still owns it.
+            expect(stillThere.userId ?? null).toBeNull();
+            expect(stillThere.scopes).toEqual([`org:${org.id}`]);
+
+            // The script error entry about the erased record is gone with it; the kept record's entry stays.
+            const withAFailure = await recordsWithAFailure();
+            expect(withAFailure).not.toContain(solelyOwned.id!);
+            expect(withAFailure).toContain(coOwned.id!);
 
             // The subject's identity is account-wide, and this request named only ONE of the
             // account's contexts — so the identity must be KEPT, and the certificate must say so.
@@ -263,14 +361,16 @@ describe('erasure requests', () => {
             // avoids leaking the subject/record on that path.
             await tryCleanup('solely-owned record', () => client.records.deleteRecord({ id: solelyOwned.id! }));
             await tryCleanup('co-owned record', () => client.records.deleteRecord({ id: coOwned.id! }));
+            await tryCleanup('failing rule', () => client.triggers.deleteTrigger({ id: failingRule.id! }));
             await tryCleanup('schema', () => client.schemas.deleteSchema({ id: schema.id! }));
+            await tryCleanup('service user', () => client.identity.deleteUser({ id: service.id! }));
             await tryCleanup('subject user', () => client.identity.deleteUser({ id: subject.id! }));
             await tryCleanup('org entity', () => client.identity.deleteEntity({ namespace: 'org', id: org.id! }));
             await tryCleanup('context', () => client.auth.deleteAppContext({ contextId: ctxId, confirm: ctxId }));
             await tryCleanup('unlisted context', () =>
                 client.auth.deleteAppContext({ contextId: otherCtxId, confirm: otherCtxId }));
         }
-    }, ERASURE_DONE_TIMEOUT_MS + 60_000);
+    }, ERASURE_DONE_TIMEOUT_MS + 240_000);
 
     test('a scoped credential is refused (403) — erasure requires a root API key', async () => {
         const minted = (await client.auth.mintToken({
@@ -369,10 +469,12 @@ describe('erasure requests', () => {
                     // sweep's budget passes, well inside the marker's life.
                     let gateDeadline = Date.now() + ERASURE_SWEEP_MS;
                     let state: ErasureResponse = submitted;
+                    const readState = ridingOutConnectionFailures(() =>
+                        withRateLimitRetry(() => client.compliance.getErasureRequest({ id: submitted.requestId! }),
+                            (waitedMs) => { gateDeadline += waitedMs; }) as Promise<ErasureResponse>);
                     while (state.status === 'accepted' && Date.now() < gateDeadline) {
                         await sleep(5_000);
-                        state = (await withRateLimitRetry(() => client.compliance.getErasureRequest({ id: submitted.requestId! }),
-                            (waitedMs) => { gateDeadline += waitedMs; })) as ErasureResponse;
+                        state = (await readState()) ?? state;
                     }
                     if (state.status !== 'processing') {
                         throw new Error(`write gate: the request never read processing within ${ERASURE_SWEEP_MS / 60_000} minutes`
@@ -397,9 +499,8 @@ describe('erasure requests', () => {
                             const err = e as { statusCode?: number; body?: unknown };
                             if (err.statusCode !== undefined && err.statusCode !== 429 && err.statusCode < 500) { refusal = err; break; }
                         }
-                        const now = (await withRateLimitRetry(() => client.compliance.getErasureRequest({ id: submitted.requestId! }),
-                            (waitedMs) => { gateDeadline += waitedMs; })) as ErasureResponse;
-                        if (now.status === 'completed' || now.status === 'failed') {
+                        const now = await readState();
+                        if (now?.status === 'completed' || now?.status === 'failed') {
                             throw new Error(`write gate: the request reached ${now.status} after ${writes} accepted write(s) and no 409`);
                         }
                         await sleep(10_000);

@@ -324,7 +324,7 @@ describe('auth', () => {
         }
     });
 
-    // Any ${{ … }}-shaped dataScope value other than the exact recognised spellings
+    // Any ${{ … }}-shaped dataScope value other than the exact recognized spellings
     // (${{ self.* }}, ${{ any }}, ${{ under.self.userId }}, ${{ under.self.scope.<ns> }}, and
     // ${{ member.scope.<ns> }} / ${{ member.scope.<ns>:<level> }}, see namespaces.spec.ts) must
     // be rejected at mint time — guarding against a near-miss spelling silently storing as an inert,

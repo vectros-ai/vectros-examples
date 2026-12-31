@@ -28,6 +28,7 @@ test('list_schemas resolves a single schema by recordType', async (t) => {
       schemas.some((s: any) => s.typeName === SMOKE_TYPE),
       `recordType filter resolves the ${SMOKE_TYPE} schema: ${JSON.stringify(schemas.map((s: any) => s.typeName))}`,
     );
+    assert.ok(schemas.every((s: any) => s.createdAt), 'recordType answers the complete schema, dates included');
   } finally {
     await close();
   }

@@ -1,6 +1,6 @@
 /**
  * status-validation.spec.ts — `status` on the UPDATE paths must be validated the same way the
- * create paths normalise and reject it, rather than storing whatever string was sent.
+ * create paths normalize and reject it, rather than storing whatever string was sent.
  *
  * Three endpoints must agree with their own create branches:
  *
@@ -58,7 +58,7 @@ describe('status validation on the update paths', () => {
         // reason. One real defect should report as one failure, not five.
         afterEach(async () => { await put('ACTIVE'); });
 
-        test('a lowercase status is NORMALISED, not stored verbatim', async () => {
+        test('a lowercase status is NORMALIZED, not stored verbatim', async () => {
             const updated = await put('suspended');
             expect(updated.status).toBe('SUSPENDED');
             // Read back through a separate request: the response could echo without having stored it.
@@ -136,7 +136,7 @@ describe('status validation on the update paths', () => {
 
         afterEach(async () => { await putEntity('ACTIVE'); });
 
-        test('PUT normalises a lowercase status', async () => {
+        test('PUT normalizes a lowercase status', async () => {
             expect((await putEntity('suspended')).status).toBe('SUSPENDED');
             expect((await client.identity.getEntity({ namespace, id: entityId })).status)
                 .toBe('SUSPENDED');
@@ -163,7 +163,7 @@ describe('status validation on the update paths', () => {
             expect(reread.status).toBe('ACTIVE');
         });
 
-        test('UPSERT matching an existing entity NORMALISES too, not just rejects', async () => {
+        test('UPSERT matching an existing entity NORMALIZES too, not just rejects', async () => {
             // The other half of the same fix. A regression that rejected garbage but still stored a
             // non-canonical value through upsert would pass every refusal cell here.
             const upserted = await client.identity.createEntity({

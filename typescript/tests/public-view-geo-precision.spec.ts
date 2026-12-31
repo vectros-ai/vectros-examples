@@ -2,8 +2,8 @@
  * public-view-geo-precision.spec.ts — a geo field on a public projection copy, at its declared precision.
  *
  * A `projection` public view may list a `geo` field, and must then declare how precisely it is public in
- * `publicView.geoPrecision`: `"exact"` (the location as stored) or a cell size in metres (the public copy holds only the
- * centre of the grid cell, at least that size, that contains the location). This spec checks what an owner can observe with
+ * `publicView.geoPrecision`: `"exact"` (the location as stored) or a cell size in meters (the public copy holds only the
+ * center of the grid cell, at least that size, that contains the location). This spec checks what an owner can observe with
  * their own key through `GET /v1/records/{id}/public-view`:
  *
  *   1. `"exact"`: the public view carries the stored point unchanged;
@@ -139,13 +139,13 @@ const geoOptIn = process.env.GEO_SEARCH_CHECK === '1';
         }
     }, 120_000);
 
-    test('a 1000 m grid publishes only the cell centre; the record keeps the exact location', async () => {
+    test('a 1000 m grid publishes only the cell center; the record keeps the exact location', async () => {
         const { id, view } = await publish(1000);
         try {
             expect(view.published).toBe(true);
             expect(view.geoPrecision).toEqual({ location: 1000 });
             const shown = view.fields.location as { lat: number; lon: number };
-            // the centre of the 1000 m cell that holds POINT (the grid is deterministic, so the value is fixed)
+            // the center of the 1000 m cell that holds POINT (the grid is deterministic, so the value is fixed)
             expect(shown).toEqual({ lat: 51.4994483, lon: -0.1298857 });
             expect(metresBetween(shown, POINT)).toBeLessThan(1500);
             expect(JSON.stringify(view)).not.toContain('51.500729');

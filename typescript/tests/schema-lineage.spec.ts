@@ -419,7 +419,7 @@ describe('schema lineage (basedOn / specificityRank)', () => {
     // ordinary scoped credential (homed in that credential's own context,
     // not RESERVED_DEFAULT), while `user` still requires root.
     // -------------------------------------------------------------------
-    describe('allowedSurfaces: entity vs. user (0.40.0)', () => {
+    describe('allowedSurfaces: entity vs. user', () => {
         test('a scoped credential CAN create an entity-surfaced schema, but NOT a user-surfaced one', async () => {
             const ctxId = ('assrf' + uniqueTag()).slice(0, 31);
             await client.auth.createAppContext({ body: { contextId: ctxId, name: 'allowedSurfaces spec' } });

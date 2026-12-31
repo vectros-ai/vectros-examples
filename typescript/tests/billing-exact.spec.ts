@@ -36,7 +36,7 @@
  * reading.
  */
 import { client } from '../src/client';
-import { uniqueTag, tryCleanup, sleep } from '../src/helpers';
+import { uniqueTag, tryCleanup, sleep, pollUntil, expectReject } from '../src/helpers';
 
 /** The two 503 answers an execution gives when it could not START, each naming when to try again. */
 const NOT_STARTED_CODES = new Set(['EXECUTION_NOT_STARTED', 'EXECUTION_CONTAINER_BUSY']);
@@ -144,15 +144,16 @@ describe('exact per-operation billing', () => {
 // Like the record fees above, the reconciliation claim is a DELTA claim, and a
 // delta is only meaningful while nothing else is writing to the tenant.
 //
-// Why delta and not an absolute sum. The published contract says the per-category
-// breakdown sums to `credits.used`. On a long-lived tenant it does not, and that is
-// not a defect: `used` is a single accumulator of what was actually charged, while
-// the breakdown is reconstructed per category from today's stat keys, so charges
-// booked before a category existed sit in `used` with nothing to itemise them.
+// Why delta and not an absolute sum. The per-category breakdown does not add up
+// exactly to `credits.used`: storage is an estimate, and on a long-lived tenant there
+// can be a further gap, which is not a defect: `used` is a single accumulator of
+// what was actually charged, while the breakdown is reconstructed per category from
+// today's stat keys, so charges booked before a category existed sit in `used` with
+// nothing to itemise them.
 // The result can be a standing gap that does not move, while every new charge
 // lands in BOTH. An absolute-sum assertion would therefore fail forever on such a
 // tenant and would say nothing about the property that matters
-// — which is that a NEW charge is itemised as well as counted.
+// — which is that a NEW charge is itemized as well as counted.
 // ---------------------------------------------------------------------------
 
 // Milli-credits of tolerance on the `working <= bare` comparison below. Other executions on a
@@ -177,7 +178,7 @@ const breakdownMilli = (u: any): number =>
         .filter((k) => /Milli$/.test(k) && !ESTIMATE_LINES.has(k))
         .reduce((sum, k) => sum + (u.credits.breakdown[k] ?? 0), 0);
 
-describe('script execution time is charged, and itemised as well as counted', () => {
+describe('script execution time is charged, and itemized as well as counted', () => {
     const scriptName = `smoke_exec_charge_${uniqueTag().replace(/-/g, '_')}`;
     const scriptIds: string[] = [];
 
@@ -269,12 +270,36 @@ describe('script execution time is charged, and itemised as well as counted', ()
         expect(after.credits.usedMilli - before.credits.usedMilli)
             .toBe(breakdownMilli(after) - breakdownMilli(before));
 
-        // 5. …and it is itemised under its OWN line, agreeing with the execution section: the time
+        // 5. …and it is itemized under its OWN line, agreeing with the execution section: the time
         //    charge plus the per-execution fee.
         expect(after.credits.breakdown.scriptExecutionMilli - before.credits.breakdown.scriptExecutionMilli)
             .toBe((after.execution.creditsMilli - before.execution.creditsMilli)
                 + (after.execution.feeCreditsMilli - before.execution.feeCreditsMilli));
     });
+
+    test('a record check in a script is charged 10 milli-credits, also when the run fails', async () => {
+        // Stands before the cell below on purpose: a write inside a script is charged about a second after the run, on this same line.
+        // The script writes nothing, so its one `records.check` is all that the records line can count. The record is far below the
+        // 4 KB above which a check costs more.
+        const guard = await client.records.createRecord({ body: { typeName: workType, payload: { note: 'ready' } } });
+        const name = `smoke_check_fee_${uniqueTag().replace(/-/g, '_')}`;
+        const pushed = await client.scripts.createScript({ name, source:
+            `vectros.records.check('${guard.id}', { where: { note: { eq: input.params.expected } } });\n({ ok: true });` });
+        scriptIds.push(pushed.id!);
+
+        const chargeFor = async (label: string, expected: string, run: (r: Promise<unknown>) => Promise<unknown>): Promise<number> => {
+            const before = (await usageReport()).credits.breakdown.recordsMilli;
+            await run(executeScriptHonouringRetryAfter({ scriptRef: { name, version: 'latest' }, input: { expected } }));
+            // usage counters update about a second after the run that incurred them
+            return pollUntil(`the check of ${label} to be counted`, async () => {
+                const moved = (await usageReport()).credits.breakdown.recordsMilli - before;
+                return moved > 0 ? moved : undefined;
+            }, 60_000, 2_000);
+        };
+
+        expect(await chargeFor('a run that succeeds', 'ready', (r) => r)).toBe(10);
+        expect(await chargeFor('a run whose condition does not hold', 'claimed', (r) => expectReject(r, 409))).toBe(10);
+    }, 180_000);
 
     test('a script that DOES billable work is charged LESS execution time than one that does none', async () => {
         // The pricing model's headline promise, and the only form of it that is falsifiable: each
@@ -334,7 +359,7 @@ describe('script execution time is charged, and itemised as well as counted', ()
 // at all" is the falsifiable claim here; the exact increment isn't.
 // ---------------------------------------------------------------------------
 
-describe('POST-shaped reads meter the same read counter as their GET equivalent (0.44.0)', () => {
+describe('POST-shaped reads meter the same read counter as their GET equivalent', () => {
     let schemaId: string;
     let recordType: string;
     let recordId: string;
@@ -402,19 +427,16 @@ describe('POST-shaped reads meter the same read counter as their GET equivalent 
 
     // Not covered here: POST /v1/users/lookup and POST /v1/entities/{namespace}/lookup, the
     // remaining two of the six POST-shaped read routes that meter reads. Both route through the same
-    // schema-declared-lookup-field mechanism as the two record/document probes above, so the
-    // metering wiring itself is unlikely to differ per route -- but building a correct
-    // fixture for either (a user- or entity-surfaced schema with a bound lookup field) is
-    // more setup than this file's existing pattern reaches for, and getting it wrong under
-    // time pressure would be worse than leaving the gap named. Flagging rather than silently
-    // omitting, per this suite's own coverage-table discipline.
+    // schema-declared-lookup-field mechanism as the two record/document probes above. A fixture for
+    // either (a user- or entity-surfaced schema with a bound lookup field) is more setup than this
+    // file has.
 });
 
 // ---------------------------------------------------------------------------
 // The reserved batch-lookup stub takes the free-allowance read path too, not the
 // write-credit-ceiling one.
 //
-// The full behaviour of these routes — a caller over its monthly credit
+// The full behavior of these routes — a caller over its monthly credit
 // ceiling but within its free read allowance succeeds rather than getting a 402 — needs an
 // over-ceiling tenant to observe directly, and that isn't something a smoke run against a shared
 // tenant can construct without draining its real credit balance (see
@@ -424,7 +446,7 @@ describe('POST-shaped reads meter the same read counter as their GET equivalent 
 // caller on the write path would hit before ever reaching the stub.
 // ---------------------------------------------------------------------------
 
-describe('POST /v1/records/lookup/batch — reserved stub takes the read path, not the write-credit path (0.44.0)', () => {
+describe('POST /v1/records/lookup/batch — reserved stub takes the read path, not the write-credit path', () => {
     test('returns its documented 501, not a write-path 402/403', async () => {
         await expect(client.records.batchLookupRecords({
             requests: [{ ref: 'r1', type: 'smoke_nonexistent_type', field: 'tag', value: 'x' }],

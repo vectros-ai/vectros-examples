@@ -9,6 +9,11 @@ inference, and stored agents and their runs.
 These are complete, runnable workflows — not isolated snippets — that you run
 against your own account with your own API key.
 
+**Building an app?** Start with [`web-app/`](web-app/): a small, complete web app where people sign up, everyone reads, and only the
+owner edits. It has no server. Get your own copy with `npx degit vectros-ai/vectros-examples/web-app my-app`.
+
+The other directories show the API's workflows, one directory for each language or tool. The quickstart below is for those.
+
 ## Quickstart
 
 You need a Vectros API key — create one in your dashboard. Then:
@@ -33,6 +38,7 @@ TypeScript, `AgentRunSmokeTest` in Java, `23-agent-run` in the MCP examples) are
 
 | Directory | Uses | Run |
 |---|---|---|
+| [`web-app/`](web-app/) | `@vectros-ai/react` and `@vectros-ai/sdk` (npm) | its [README](web-app/README.md) |
 | [`typescript/`](typescript/) | `@vectros-ai/sdk` (npm) | `./run.sh` |
 | [`python/`](python/) | `vectros` (PyPI) | `./run.sh` |
 | [`java/`](java/) | `ai.vectros:vectros-sdk` (Maven Central) | `./run.sh` |

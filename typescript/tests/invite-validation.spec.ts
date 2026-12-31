@@ -276,7 +276,7 @@ describe('invite validation', () => {
         test('a javascript: URL is refused (403) by the API\'s request filter, before the request reaches the validator', async () => {
             // What the request filter does, not what the validator does: the API's request filter answers
             // this value with a 403, so the handler's own 400 (as in the cases above) is never reached. It is
-            // pinned so a change in that behaviour is noticed; a refusal here proves nothing about the validation rule itself.
+            // pinned so a change in that behavior is noticed; a refusal here proves nothing about the validation rule itself.
             let status: number | undefined;
             let leaked: string | undefined;
             try {

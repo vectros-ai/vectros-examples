@@ -327,7 +327,7 @@ describe('documents (ARCHIVED lifecycle)', () => {
         // The document is PENDING_INDEX at create and still PENDING_INDEX after the control
         // above proved the index pipeline had drained for this marker.
         //
-        // Asserted as the CURRENT behaviour, not as desirable behaviour. If the behaviour changes, this cell
+        // Asserted as the CURRENT behavior, not as desirable behavior. If the behavior changes, this cell
         // fails and should be updated to whatever it settles on — that is the point of pinning
         // it: the residual stays visible instead of quietly persisting.
         expect((await client.documents.getDocument({ id })).indexStatus).toBe('PENDING_INDEX');

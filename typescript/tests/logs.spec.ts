@@ -161,7 +161,7 @@ describe('admin logs', () => {
         // This deliberately does NOT check `errorCode` against a list of known reasons. The set of
         // typed failure reasons is open: the platform adds new ones over time. A fixed list checked
         // against an open set cannot catch a defect, because every value it does not contain is
-        // legitimate behaviour rather than a bug; all it can do is fail when a new reason appears
+        // legitimate behavior rather than a bug; all it can do is fail when a new reason appears
         // (as a newly added reason such as WRITE_BUFFER_CAP_EXCEEDED would).
         //
         // What IS assertable is the value's real contract: a SCREAMING_SNAKE token, and at least one

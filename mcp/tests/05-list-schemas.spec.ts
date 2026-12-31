@@ -22,6 +22,10 @@ test('list_schemas returns the tenant schema catalog', async () => {
       // Every schema has at minimum id + typeName.
       assert.ok(sample.id, 'schema has id');
       assert.ok(sample.typeName, 'schema has typeName');
+      // The catalog is an index: field names with their types, and what a lookup takes as `field`.
+      assert.ok(sample.fields && !Array.isArray(sample.fields), 'fields is a map of names to types');
+      assert.ok(Array.isArray(sample.lookupFields), 'lookupFields is a list');
+      assert.ok(!('createdAt' in sample), 'the complete schema needs recordType');
     }
   } finally {
     await close();

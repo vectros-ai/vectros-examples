@@ -12,8 +12,8 @@
  * ── THE CONJUNCTIVE GRANT RULE, which is the subtle one ──────────────────────────────────────
  *
  * Dispatch selects rules by `(tenant, context, schema, event)` alone, so a rule whose `records:r`
- * clause is narrowed to one compartment would still be handed `input.record` for EVERY row of the
- * schema — a data_scope bypass. So a rule that declares `fields` must be able to read every record
+ * clause is narrowed to one compartment would still be handed `input.record` for every record of
+ * the schema. So a rule that declares `fields` must be able to read every record
  * it fires on, and that is checked as TWO conditions that must BOTH hold:
  *
  *   1. the grant holds a `records:r` clause covering the firing type   (no read at all ⇒ 400)
@@ -204,13 +204,13 @@ describe('triggers: the fields projection declaration', () => {
         // The projection is taken from the change-event image, which holds only the
         // fields the schema KEEPS ON THE ROW — `inline: true`, `filterable`, or a lookup field. A
         // field that is none of those could reach a script only for rows small enough to stay on the
-        // row anyway; that silent, size-dependent behaviour is what the declaration prevents.
+        // row anyway; that silent, size-dependent behavior is what the declaration prevents.
         const err = await expectReject(client.triggers.createTrigger(triggerRequest({
             body: rule({ fields: ['bulk'] }),
         })), 400);
         const message = JSON.stringify(err.body);
         expect(message).toContain('bulk');
-        // Listing the recognised set is the published contract, not a nicety: without it a client
+        // Listing the recognized set is the published contract, not a nicety: without it a client
         // cannot tell "wrong name" from "right name, wrong flag". Both projectable fields appear,
         // which also pins that `filterable` counts as projectable and not only `inline: true`.
         expect(message).toContain('note');

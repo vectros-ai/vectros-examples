@@ -12,10 +12,13 @@
  *
  * Lookups read the store directly, so no step waits for indexing.
  *
- * The records and the type are removed when the spec ends.
+ * A second type, with one range lookup, shows what checking existing records costs: a dry run of a backfill over two records that
+ * already match reports the published price, 5 credits per 10,000 records.
+ *
+ * The records and the types are removed when the spec ends.
  */
 import { rateLimitAwareFetch } from '../src/rateLimitFetch';
-import { uniqueTag, tryCleanup } from '../src/helpers';
+import { pollUntil, uniqueTag, tryCleanup } from '../src/helpers';
 
 type Json = Record<string, any>;
 interface Reply { status: number; body: Json }
@@ -53,10 +56,12 @@ async function removed(r: Promise<Reply>): Promise<Reply> {
 
 describe('lookups: adding one to a type that already has records', () => {
     let schemaId: string | undefined;
+    let pricedSchemaId: string | undefined;
     const recordIds: string[] = [];
     afterAll(async () => {
         for (const id of recordIds) await tryCleanup('record', () => removed(call('DELETE', `/v1/records/${id}`)));
         if (schemaId) await tryCleanup('schema', () => removed(call('DELETE', `/v1/schemas/${schemaId}`)));
+        if (pricedSchemaId) await tryCleanup('schema', () => removed(call('DELETE', `/v1/schemas/${pricedSchemaId}`)));
     });
 
     test('finds a record written before the lookup after its next write', async () => {
@@ -107,5 +112,29 @@ describe('lookups: adding one to a type that already has records', () => {
         const now = await lookup();
         expect(now).toContain(before);
         expect(now).toContain(after);
+    }, 120_000);
+
+    test('a dry run of a backfill prices the check of records that already match', async () => {
+        const typeName = `smoke_checkprice_${uniqueTag().replace(/[^a-z0-9]/gi, '').toLowerCase()}`;
+        const type = await call('POST', '/v1/schemas', {
+            typeName, displayName: 'Check price probe', indexMode: 'NONE', allowedSurfaces: ['record'],
+            fields: [{ fieldId: 'due', fieldType: 'date' }],
+            lookupFields: [{ fieldName: 'due', rangeEnabled: true }],
+        });
+        expectStatus(type, 201);
+        pricedSchemaId = type.body.id as string;
+        for (const due of ['2026-01-01', '2026-01-02']) {
+            const r = await call('POST', '/v1/records', { typeName, schemaId: pricedSchemaId, payload: { due } });
+            expectStatus(r, 201);
+            recordIds.push(r.body.id as string);
+        }
+
+        expectStatus(await call('POST', `/v1/schemas/${pricedSchemaId}/backfill`, { dryRun: true, kinds: ['lookups'] }), 202);
+        const done = await pollUntil('the dry run to end', async () => {
+            const r = await call('GET', `/v1/schemas/${pricedSchemaId}/backfill`);
+            expectStatus(r, 200);
+            return r.body.status === 'RUNNING' ? undefined : r.body;
+        }, 90_000);
+        expect(done).toMatchObject({ status: 'COMPLETE', dryRun: true, examined: 2, unchanged: 2, changed: 0, credits: 0.001 });
     }, 120_000);
 });

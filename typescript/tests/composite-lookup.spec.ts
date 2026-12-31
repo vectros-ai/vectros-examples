@@ -5,7 +5,7 @@
  * parameter. This is the reference example for the feature — the fullest
  * one across all three language suites — so it covers both the GET and
  * POST-body query forms and the array-serialization edge case, not just the
- * headline behaviour.
+ * headline behavior.
  *
  * Things about this feature that are not guessable from the signature alone,
  * so this spec exists to show them concretely:

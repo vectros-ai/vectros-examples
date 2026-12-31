@@ -71,7 +71,7 @@ class StreamToleranceTest {
     /**
      * One test per scenario. The shared fixtures live beside this suite in the repository. A checkout
      * that carries only this module (the published examples) has none: the suite then reports one skipped
-     * test saying so. Inside the repository (recognised by the example assembler beside the smoke tests)
+     * test saying so. Inside the repository (recognized by the example assembler beside the smoke tests)
      * a missing fixture is a failure.
      */
     @TestFactory

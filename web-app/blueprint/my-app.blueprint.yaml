@@ -1,0 +1,95 @@
+# my-app.blueprint.yaml: a Vectros blueprint for an app whose own users sign in.
+#
+# What it sets up: one record type, one role, and your identity provider as a trusted sign-in. The app calls the
+# API with a short-lived token for the person using it, so there is no server of yours and no key in the app.
+#
+# Check it (offline, no account):
+#   vectros blueprint validate ./my-app.blueprint.yaml --set auth0Domain=YOUR-TENANT.us.auth0.com --set auth0Audience=YOUR-API-IDENTIFIER
+# Apply it to your test tenant (needs 'vectros login'):
+#   vectros blueprint apply ./my-app.blueprint.yaml --tenant test --set auth0Domain=YOUR-TENANT.us.auth0.com --set auth0Audience=YOUR-API-IDENTIFIER
+
+name: my-app                  # stable id: applying again updates, never duplicates
+version: 1.0.0
+description: One line describing your app.
+contextId: my-app             # the app context everything below lives in
+
+inputs:
+  auth0Domain:
+    type: string
+    required: true
+    description: Your Auth0 domain, without https:// and without a slash at the end.
+  auth0Audience:
+    type: string
+    required: true
+    description: The identifier of the API you created in Auth0. Use a different one for test and for live.
+
+# Who may sign in. Vectros trusts tokens this identity provider issues for this audience.
+# The URL and the audience cannot be changed after the first apply. After it, prove once that the identity
+# provider is yours. Until then every sign-in is refused. With Auth0, do not use the command with --sign-in that
+# the apply prints: the audience below is an API, not an application. In the web-app example, run
+# 'npm run verify-sign-in'. Elsewhere, use the command with --idp-token-file and an access token for this audience.
+# Not using Auth0? Replace issuer, jwksUri and audience with your provider's values and delete userinfoUri, for example
+#   Firebase Authentication: issuer https://securetoken.google.com/<project id>, audience <project id>,
+#     jwksUri https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com
+#   Amazon Cognito: issuer https://cognito-idp.<region>.amazonaws.com/<user pool id>, audience <app client id>,
+#     jwksUri <issuer>/.well-known/jwks.json
+issuers:
+  - issuerId: sign-in
+    issuer: "https://${{ inputs.auth0Domain }}/"           # the slash at the end is part of Auth0's value
+    jwksUri: "https://${{ inputs.auth0Domain }}/.well-known/jwks.json"
+    userinfoUri: "https://${{ inputs.auth0Domain }}/userinfo"
+    audience: "${{ inputs.auth0Audience }}"
+    contextId: my-app
+    # OPEN SIGN-UP: anyone who can sign in through this provider becomes a 'member' on first sign-in, with
+    # everything that role grants below. For an invitation-only app, write 'selfSignupPolicies: []' instead and
+    # invite people:
+    #   vectros identity invite --context my-app --role member --email person@example.com --accept-url https://YOUR-SITE/accept --tenant test
+    # Deleting the key, or this whole block, does NOT close sign-up once it has been applied,
+    # and closing it does not remove people who already joined.
+    selfSignupPolicies:
+      - signupType: member
+        roleId: member
+
+schemas:
+  - typeName: listing          # cannot be renamed after the first apply
+    displayName: Listing
+    indexMode: HYBRID          # search by words and by meaning. Omitting it means NOT searchable.
+    allowedSurfaces: [record]
+    fields:
+      - fieldId: title
+        fieldType: string      # string | number | boolean | date | instant | enum | array | object | reference | geo | asset | assets
+        required: true
+        searchable: true
+      - fieldId: description
+        fieldType: string
+        searchable: true
+      - fieldId: ownerName     # shown on the page. The app sends it, so treat it as a label, not as proof of who wrote it:
+        fieldType: string      #   the record's own userId is the proof.
+      - fieldId: status
+        fieldType: enum
+        enumValues: [open, closed]
+        filterable: true
+        required: true
+    # Exact-match lists, answered by an index: all open listings, oldest first unless you ask for 'desc'. Add one before you need it.
+    lookupFields: [status]
+
+roles:
+  # What a signed-in person may do. Each entry is one grant: the actions, and whose data they reach.
+  member:
+    # Read and search every listing in the app.
+    - allowedActions: [records:r:listing, search:r, schemas:r]
+      dataScope: {}
+    # Create, change and delete only their own.
+    - allowedActions: [records:cud:listing]
+      dataScope:
+        userId: ['${{ self.userId }}']
+    # To make listings private to their owner instead, move records:r:listing and search:r into the second grant, and
+    # pass the person's userId in every list and search call: without that filter the call is refused.
+
+# The format requires a service principal and its access. Nothing in the app uses them, so they stay minimal.
+servicePrincipal:
+  externalId: my-app-sp
+  displayName: my-app
+accessProfile:
+  allowedActions: [schemas:r]
+  dataScope: {}

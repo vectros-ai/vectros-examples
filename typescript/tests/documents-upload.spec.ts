@@ -275,8 +275,9 @@ describe('documents (upload)', () => {
     });
 
     /** Uploads `body` as a new file document and returns its id, once its bytes are in. */
-    async function uploadBytes(fileName: string, fileType: string, body: Buffer): Promise<string> {
-        const upload = await client.documents.uploadDocument(withSize({ fileName, fileType, indexMode: 'HYBRID', userId }, body));
+    // `more` is a separate object so the spec compiles against an SDK published before a field in it.
+    async function uploadBytes(fileName: string, fileType: string, body: Buffer, more: object = {}): Promise<string> {
+        const upload = await client.documents.uploadDocument(withSize({ fileName, fileType, indexMode: 'HYBRID', userId, ...more }, body));
         docIds.push(upload.id!);
         const putResp = await fetch(upload.uploadUrl!, {
             method: 'PUT',
@@ -313,14 +314,14 @@ describe('documents (upload)', () => {
         expect(JSON.stringify(refused.body)).toContain('type/subtype');
     });
 
-    test('an image is stored but not read: it ends SKIPPED, says why, and serves no placeholder as its text', async () => {
-        // A 1x1 PNG. Text is extracted only from document formats, decided from the file's content, so an image is
-        // stored and downloadable but never read: it ends SKIPPED with `extraction.outcome` NOT_EXTRACTED and
+    test('an image uploaded with `ocr: off` is stored but not read: it ends SKIPPED, says why, and serves no placeholder as its text', async () => {
+        // A 1x1 PNG. With `ocr: off`, text is extracted only from document formats, decided from the file's content, so an
+        // image is stored and downloadable but never read: it ends SKIPPED with `extraction.outcome` NOT_EXTRACTED and
         // `detectedType` naming what the content is, never INDEXED with a placeholder string as its text.
         const png = Buffer.from(
             'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
             'base64');
-        const id = await uploadBytes('smoke-no-text.png', 'image/png', png);
+        const id = await uploadBytes('smoke-no-text.png', 'image/png', png, { ocr: 'off' });
 
         const terminal = await pollUntil('a terminal indexStatus for the image', async () => {
             const doc = await client.documents.getDocument({ id });
@@ -346,7 +347,30 @@ describe('documents (upload)', () => {
         expect((text.text ?? '').length).toBeGreaterThan(149_000);
         const loaded = await client.documents.getDocument({ id });
         expect((loaded as { extraction?: { outcome?: string } }).extraction?.outcome).toBe('OK');
+        // `indexCoverage` is read structurally so this spec compiles against an SDK published before it.
+        expect((loaded as { indexCoverage?: string }).indexCoverage).toBe('FULL');
     });
+
+    test('a file cut at the text limit says PARTIAL on the document and on its search hits', async () => {
+        const word = `coverage${uniqueTag().replace(/[^a-z0-9]/gi, '')}`;
+        const line = 'vectros partial coverage smoke line\n';   // 36 characters
+        const body = Buffer.from(`${word}\n${line.repeat(Math.ceil(1_010_000 / line.length))}`, 'utf8');
+        // keyword search only: vectors for a text this long take longer than this test waits, and nothing here reads them
+        const id = await uploadBytes('smoke-cut.txt', 'text/plain', body, { indexMode: 'TEXT' });
+
+        await pollUntilIndexed(id, 'document', 300_000);
+        const read = await client.documents.getDocument({ id }) as {
+            extraction?: { outcome?: string }; indexCoverage?: string; indexCoverageReason?: string };
+        expect(read.extraction?.outcome).toBe('TRUNCATED');
+        expect(read.indexCoverage).toBe('PARTIAL');
+        expect(read.indexCoverageReason).toBe('TEXT_LIMIT');
+
+        const hit = await pollUntil('a search hit for the cut file', async () => {
+            const found = await client.search.content({ query: word, mode: 'TEXT', limit: 5, createdAfter: testStartedAt });
+            return found.results?.find((r) => r.documentId === id);
+        }, 120_000);
+        expect((hit as { indexCoverage?: string }).indexCoverage).toBe('PARTIAL');
+    }, 420_000);
 });
 
 /**

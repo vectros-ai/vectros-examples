@@ -147,6 +147,7 @@ describe('inference models', () => {
             'claude-sonnet-5',
             'claude-sonnet-5-5',
             'claude-opus-5-5',
+            'claude-sonnet-5-6',
             'amazon-nova-lite',
             'amazon-nova-2-lite',
             'meta-llama-4-scout',
@@ -180,8 +181,8 @@ describe('inference models', () => {
     });
 
     test('the Claude models report their context windows and per-token rates', async () => {
-        // Context windows are 1M tokens for the four newer Claude models (Haiku 4.5 keeps 200K), and the
-        // Claude rates are credits per 1K tokens (1 credit = $0.01): Haiku 4.5 $1/$5, Sonnet 5 and 5.5 $2/$10, Opus 5.5
+        // Context windows are 1M tokens for the newer Claude models (Haiku 4.5 keeps 200K), and the
+        // Claude rates are credits per 1K tokens (1 credit = $0.01): Haiku 4.5 $1/$5, Sonnet 5, 5.5 and 5.6 $2/$10, Opus 5.5
         // $4/$20 per million input/output tokens are the provider's list prices. Haiku 5.5 is $0.10/$0.50 per million for a
         // prompt of up to 100,000 tokens (the provider's list price) and 5x that above it: see the longContext
         // check below. The public pricing page should list the same figures; compare it with these rates when either changes.
@@ -193,6 +194,7 @@ describe('inference models', () => {
             ['claude-sonnet-5', 1000000, 0.2, 1.0],
             ['claude-sonnet-5-5', 1000000, 0.2, 1.0],
             ['claude-opus-5-5', 1000000, 0.4, 2.0],
+            ['claude-sonnet-5-6', 1000000, 0.2, 1.0],
         ];
         for (const [id, window, input, output] of expected) {
             const model = byId.get(id);

@@ -353,7 +353,7 @@ describe('records: batch write', () => {
     // Request-shape refusals
     // -------------------------------------------------------------------------
 
-    test('an unrecognised atomicity value is rejected, never silently defaulted', async () => {
+    test('an unrecognized atomicity value is rejected, never silently defaulted', async () => {
         // A typo must not quietly downgrade a transactional batch to best_effort.
         await expect(client.records.batchWriteRecords({
             atomicity: 'all-or-nothing' as any,

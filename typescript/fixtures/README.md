@@ -15,9 +15,14 @@ This directory holds binary fixtures used by smoke tests. Keep files small
   - At least 500 words of body text so the indexer produces multiple chunks
     (exercises chunk-level scoring).
 
-The PDF is a committed file rather than generated at test time: test environments
-may not have PDF tooling, and generation introduces nondeterminism. To replace it,
-generate a new one with any PDF writer — LibreOffice, pandoc, or a Python script.
+- `scanned.pdf` — ~5 KB, one page that is only an image of printed text, used by `documents-ocr.spec.ts`. The word
+  `SCANNED_PAGE_WORD` in `src/fixtures.ts` is in the image and nowhere else.
+- `mixed.pdf` — ~5 KB, used by the same spec. Page one has text (it holds `MIXED_PDF_TEXT_WORD`); page two is the same
+  scanned page.
+
+The PDFs are committed files rather than generated at test time: test environments
+may not have PDF tooling, and generation introduces nondeterminism. To replace one,
+generate a new file with any PDF writer — LibreOffice, pandoc, or a Python script.
 
 ## Why these aren't generated dynamically
 
